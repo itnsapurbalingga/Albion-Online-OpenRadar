@@ -215,6 +215,69 @@ describe('RadarRenderer HUD gates and zone guard', () => {
     });
 });
 
+describe('RadarRenderer movement trails', () => {
+    let map;
+    let handlers;
+    let renderer;
+    let ctx;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        window.logger = {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()};
+        EventRouter.reset();
+        zonesDatabase.clearAllMistOverrides();
+
+        map = {id: -1, hX: 0, hY: 0, isBZ: false};
+        handlers = {playersHandler: new PlayersHandler()};
+        renderer = new RadarRenderer({handlers, drawings: {}, drawingUtils: new DrawingUtils()});
+        renderer.setMap(map);
+        ctx = createRecordingContext(makeCanvas(500));
+        renderer.contexts = {uiCanvas: ctx};
+
+        EventRouter.init({handlers, map, radarRenderer: renderer});
+    });
+
+    test('draws no trails when settingPlayersShowTrails is false', () => {
+        mockSettings({bool: {settingPlayersShowTrails: false}});
+        handlers.playersHandler.trails.set(1, [
+            {x: 100, y: 100, t: Date.now()},
+            {x: 200, y: 200, t: Date.now()},
+        ]);
+
+        renderer.renderUI();
+
+        // baseline: only distance rings (2 strokes); no trail strokes
+        expect(ctx.calls.filter(c => c[0] === 'stroke').length).toBe(2);
+    });
+
+    test('draws trail segments when settingPlayersShowTrails is true', () => {
+        mockSettings({bool: {settingPlayersShowTrails: true}});
+        handlers.playersHandler.trails.set(1, [
+            {x: 100, y: 100, t: Date.now()},
+            {x: 200, y: 200, t: Date.now()},
+        ]);
+
+        renderer.renderUI();
+
+        // baseline rings (2) plus at least one trail segment
+        expect(ctx.calls.filter(c => c[0] === 'stroke').length).toBeGreaterThan(2);
+        expect(ctx.calls.some(c => c[0] === 'moveTo' && c[1] === 100 && c[2] === 100)).toBe(true);
+        expect(ctx.calls.some(c => c[0] === 'lineTo' && c[1] === 200 && c[2] === 200)).toBe(true);
+    });
+
+    test('does not draw trails with fewer than 2 points', () => {
+        mockSettings({bool: {settingPlayersShowTrails: true}});
+        handlers.playersHandler.trails.set(1, [
+            {x: 100, y: 100, t: Date.now()},
+        ]);
+
+        renderer.renderUI();
+
+        // only baseline rings, no trail segments
+        expect(ctx.calls.filter(c => c[0] === 'stroke').length).toBe(2);
+    });
+});
+
 describe('RadarRenderer and DrawingUtils single zoom source', () => {
     let renderer;
     let ctx;

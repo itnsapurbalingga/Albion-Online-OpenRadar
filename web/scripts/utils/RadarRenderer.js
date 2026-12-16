@@ -377,9 +377,62 @@ export class RadarRenderer {
         this.renderDistanceRings(ctx);
         if (settingsSync.getBool('settingRadarHudZoneInfo')) this.renderZoneInfo(ctx);
         if (settingsSync.getBool('settingRadarHudStats')) this.renderStatsBox(ctx);
-        if (settingsSync.getBool('settingPlayersDetect')) this.renderPlayerList(ctx, this.pipMode);
+        if (settingsSync.getBool('settingPlayersDetect')) {
+            this.renderPlayerTrails(ctx);
+            this.renderPlayerList(ctx, this.pipMode);
+        }
         this.renderThreatBorder(ctx);
         this.renderFlashOverlay(ctx);
+    }
+
+    /**
+     * Draw movement trails for detected players on the canvas.
+     * Each trail is a polyline through the player's recent positions, colored by faction
+     * with an opacity gradient from old (faint) to new (opaque).
+     * @param {CanvasRenderingContext2D} ctx - Canvas context
+     */
+    renderPlayerTrails(ctx) {
+        if (!settingsSync.getBool('settingPlayersShowTrails')) return;
+        if (!this.handlers?.playersHandler?.trails) return;
+
+        const trails = this.handlers.playersHandler.trails;
+        const players = this.handlers.playersHandler.playersList;
+
+        // faction value: 0=passive, 1=Martlock, 2=Lymhurst, 3=Bridgewatch,
+        // 4=Fort Sterling, 5=Thetford, 6=Caerleon, 255=hostile
+        const FACTION_NAME_COLORS = {
+            1: '#06b6d4',   // Martlock  - Cyan
+            2: '#22c55e',   // Lymhurst  - Green
+            3: '#f97316',   // Bridgewatch - Orange
+            4: '#ffffff',   // Fort Sterling - White
+            5: '#d946ef',   // Thetford  - Magenta
+            6: '#000000',   // Caerleon  - Black
+            255: '#f87171', // Hostile   - Red
+        };
+
+        const playerColor = id => {
+            const player = players.find(p => p.id === id);
+            if (!player) return '#fff';
+            if (player.isHostile?.()) return FACTION_NAME_COLORS[255];
+            if (player.isFactionPlayer?.()) return FACTION_NAME_COLORS[player.faction] ?? '#fff';
+            return '#a855f7'; // passive - purple
+        };
+
+        ctx.save();
+        for (const [id, trail] of trails) {
+            if (trail.length < 2) continue;
+            const color = playerColor(id);
+            for (let i = 1; i < trail.length; i++) {
+                const alpha = Math.max(0.1, Math.min(1, 0.2 + 0.8 * (i / (trail.length - 1))));
+                ctx.beginPath();
+                ctx.moveTo(trail[i - 1].x, trail[i - 1].y);
+                ctx.lineTo(trail[i].x, trail[i].y);
+                ctx.strokeStyle = color;
+                ctx.globalAlpha = alpha;
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
     }
 
     /**
