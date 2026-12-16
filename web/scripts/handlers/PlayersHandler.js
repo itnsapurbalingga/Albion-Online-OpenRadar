@@ -86,10 +86,30 @@ class Player {
 export class PlayersHandler {
     constructor() {
         this.playersList = [];
+        this.trails = new Map();
         this.localPlayer = new Player();
         this.lastFlashAt = 0;
         this.FLASH_DURATION_MS = 300;
         this.lastThreatSoundAt = -Infinity;
+    }
+
+    updatePlayerTrail(id, x, y) {
+        const now = Date.now();
+        let trail = this.trails.get(id);
+        if (!trail) {
+            trail = [];
+            this.trails.set(id, trail);
+        }
+        trail.push({x, y, t: now});
+        if (trail.length > 20) trail.shift();
+    }
+
+    cleanupStaleTrails(maxAgeMs = 300000) {
+        const now = Date.now();
+        for (const [id, trail] of this.trails) {
+            while (trail.length > 0 && now - trail[0].t > maxAgeMs) trail.shift();
+            if (trail.length === 0) this.trails.delete(id);
+        }
     }
 
     playThreatSound() {
@@ -189,9 +209,11 @@ export class PlayersHandler {
             if (hasAllianceName) existingPlayer.allianceName = allianceName;
             if (hasFaction) existingPlayer.faction = faction;
             existingPlayer.touch();
+            this.updatePlayerTrail(id, existingPlayer.posX, existingPlayer.posY);
         } else if (this.playersList.length < TRACKING_CAP) {
             const player = new Player(0, 0, id, nickname, guildName, faction, allianceName, equipments, spells);
             this.playersList.push(player);
+            this.updatePlayerTrail(id, player.posX, player.posY);
         }
 
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
@@ -289,6 +311,7 @@ export class PlayersHandler {
 
     Clear() {
         this.playersList = [];
+        this.trails.clear();
         this.alreadyIgnoredPlayers = [];
     }
 

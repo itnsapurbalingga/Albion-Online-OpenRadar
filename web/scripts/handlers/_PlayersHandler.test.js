@@ -1030,4 +1030,44 @@ describe('PlayersHandler', () => {
             expect(handler.getFilteredPlayers()).toHaveLength(8);
         });
     });
+
+    // synthetic: movement trails storage and cleanup
+    describe('movement trails', () => {
+        test('stores a trail point when a player is detected', () => {
+            handler.handleNewPlayerEvent(1, {1: 'Alice', 8: '', 53: 0, 51: null, 40: [], 43: []});
+            const trail = handler.trails.get(1);
+            expect(trail).toBeDefined();
+            expect(trail).toHaveLength(1);
+            expect(trail[0].x).toBe(0);
+            expect(trail[0].y).toBe(0);
+            expect(typeof trail[0].t).toBe('number');
+        });
+
+        test('keeps at most 20 points per player', () => {
+            handler.playersList.push({id: 1, nickname: 'Test', posX: 0, posY: 0});
+            for (let i = 0; i < 25; i++) handler.updatePlayerTrail(1, i * 10, i * 10);
+            expect(handler.trails.get(1)).toHaveLength(20);
+        });
+
+        test('cleanupStaleTrails removes trails older than maxAgeMs', () => {
+            handler.playersList.push({id: 1, nickname: 'Old', posX: 0, posY: 0});
+            handler.playersList.push({id: 2, nickname: 'Fresh', posX: 0, posY: 0});
+            handler.updatePlayerTrail(1, 0, 0);
+            handler.trails.get(1)[0].t = Date.now() - 600000; // 10 minutes ago
+            handler.updatePlayerTrail(2, 100, 100);
+
+            handler.cleanupStaleTrails(300000); // 5 minutes
+
+            expect(handler.trails.has(1)).toBe(false);
+            expect(handler.trails.has(2)).toBe(true);
+        });
+
+        test('Clear removes all trails', () => {
+            handler.playersList.push({id: 1, nickname: 'Test', posX: 0, posY: 0});
+            handler.updatePlayerTrail(1, 50, 50);
+            expect(handler.trails.has(1)).toBe(true);
+            handler.Clear();
+            expect(handler.trails.has(1)).toBe(false);
+        });
+    });
 });
