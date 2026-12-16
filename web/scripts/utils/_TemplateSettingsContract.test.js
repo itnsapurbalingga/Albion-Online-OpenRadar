@@ -486,13 +486,14 @@ describe('settings control tile contract', () => {
     };
     const inputCss = readFileSync(join(ROOT, 'web/styles/input.css'), 'utf8');
     const booleans = all('input[type="checkbox"][data-setting]').filter(({el}) => !el.matches('.collapse > input'));
-    const ALERT_KEYS = ['settingAlertFlash', 'settingAlertBorder', 'settingAlertSound'];
+    const ALERT_KEYS = ['settingAlertFlash', 'settingAlertBorder', 'settingAlertSound', 'settingAlertNotification'];
     const KIND = {
         toggle: ['settingRadarFitToScreen', 'settingRadarMapBackground', 'settingRadarHudZoneInfo', 'settingRadarHudStats',
             'settingRadarPlayersBeside', 'settingRadarKeepAwake', 'settingRadarResourceCount', 'settingRadarResourceDistance',
             'settingRadarResourceTierBadges', 'settingRadarResourceClusters', 'settingPlayersDetect', 'settingPlayersShowEquipment',
             'settingPlayersShowSpells', 'settingPlayersShowGuild', 'settingPlayersShowTotalIp', 'settingPlayersShowMounted',
             'settingPlayersShowHealthBars', 'settingAlertFlash', 'settingAlertBorder', 'settingAlertSound',
+            'settingAlertNotification',
             'settingEnemiesMinHealthFilter', 'settingEnemiesShowHealthBars', 'settingResourcesFishing', 'settingResourcesShowHealthBars',
             'settingMistsWispCages', 'settingMistsWisps', 'settingMistsKnightfallAbbey', 'settingLogToConsole', 'settingLogToServer',
             'settingDebugEnemiesUnidentified', 'settingDebugEnemiesTypeId', 'settingDebugEnemiesTier', 'settingDebugEnemiesName',

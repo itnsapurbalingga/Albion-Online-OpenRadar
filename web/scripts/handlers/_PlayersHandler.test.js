@@ -20,6 +20,7 @@ vi.mock('../data/ZonesDatabase.js', async importOriginal => ({
     ...await importOriginal(),
     default: {
         getPvpType: vi.fn(() => 'safe'),
+        getZoneName: vi.fn(() => 'Unknown Zone'),
     },
 }));
 
