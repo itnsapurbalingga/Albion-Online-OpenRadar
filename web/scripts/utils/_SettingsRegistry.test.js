@@ -38,6 +38,7 @@ const TABLE = [
     ['settingSoundFile', 'settingAlertSoundFile', 'rename'],
     ['settingSoundVolume', 'settingAlertSoundVolume', 'rename'],
     ['settingSoundCooldown', 'settingAlertSoundCooldown', 'rename'],
+    [null, 'settingAlertNotification', 'new'],
     [null, 'settingDebugPlayersIds', 'new'],
     ['ignoreList', 'settingIgnoreList', 'rename'],
     ['settingAllEnemies', null, 'remove'],

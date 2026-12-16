@@ -2,6 +2,7 @@ import {CATEGORIES} from "../constants/LoggerConstants.js";
 import zonesDatabase from "../data/ZonesDatabase.js";
 import settingsSync from "../utils/SettingsSync.js";
 import alertSound from "../utils/AlertSound.js";
+import alertNotification from "../utils/AlertNotification.js";
 
 const TRACKING_CAP = 100;
 
@@ -327,6 +328,16 @@ export class PlayersHandler {
 
         if (settingsSync.getBool('settingAlertSound')) {
             this.playThreatSound();
+        }
+
+        const player = this.playersList.find(p => p.id === id);
+        if (player) {
+            const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+            const zoneName = zonesDatabase.getZoneName(window.currentMapId);
+            alertNotification.show(
+                'OpenRadar – Threat Terdeteksi',
+                `${player.nickname} di ${zoneName || window.currentMapId} (${pvpType || '?'})`
+            );
         }
         return true;
     }
