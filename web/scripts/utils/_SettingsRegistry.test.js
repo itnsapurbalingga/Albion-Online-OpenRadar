@@ -28,6 +28,7 @@ const TABLE = [
     [null, 'settingPlayersShowTotalIp', 'new'],
     [null, 'settingPlayersShowMounted', 'new'],
     ['settingShowPlayerHealthBar', 'settingPlayersShowHealthBars', 'product'],
+    [null, 'settingPlayersShowTrails', 'new'],
     ['settingPassivePlayers', 'settingPlayersPassive', 'fix'],
     ['settingFactionPlayers', 'settingPlayersFaction', 'fix'],
     ['settingDangerousPlayers', 'settingPlayersHostile', 'fix'],
