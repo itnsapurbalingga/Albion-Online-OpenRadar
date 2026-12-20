@@ -311,15 +311,20 @@ func TestProcessEncryptedEvent_DecryptsPlayerPositions(t *testing.T) {
 	require.InDelta(t, float64(100.0), float64(x), 0.001)
 	require.InDelta(t, float64(200.0), float64(y), 0.001)
 
-	// Verify re-encrypted payload can be decrypted back to the same positions.
+	// Verify re-encrypted payload decrypts back to the ORIGINAL event
+	// (without injected position parameters). The forwarded packet must not
+	// carry injected Parameters[4]/[5], or the Albion client would disconnect.
 	decryptedAgain, err := crypto.Decrypt(reencrypted)
 	require.NoError(t, err)
 	eventAgain, err := photon.DeserializeEvent(decryptedAgain)
 	require.NoError(t, err)
-	x2, _ := eventAgain.Parameters[4].(float32)
-	y2, _ := eventAgain.Parameters[5].(float32)
-	require.InDelta(t, float64(100.0), float64(x2), 0.001)
-	require.InDelta(t, float64(200.0), float64(y2), 0.001)
+	_, hasX := eventAgain.Parameters[4].(float32)
+	_, hasY := eventAgain.Parameters[5].(float32)
+	require.False(t, hasX, "forwarded event must not carry injected posX")
+	require.False(t, hasY, "forwarded event must not carry injected posY")
+	rawAgain, ok := eventAgain.Parameters[1].(photon.ByteArray)
+	require.True(t, ok)
+	require.Equal(t, byte(3), rawAgain[0]) // mode unchanged
 }
 
 func TestProcessEncryptedEvent_NotReady_ForwardUnchanged(t *testing.T) {

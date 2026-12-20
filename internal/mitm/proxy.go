@@ -241,8 +241,14 @@ func (s *session) processEncryptedEvent(encrypted []byte) (*photon.EventData, []
 		s.posDecrypter.DecryptEventPositions(event)
 	}
 
-	// Re-serialize and re-encrypt for forwarding.
-	reencrypted, err := s.reencryptEvent(event)
+	// Re-encrypt the ORIGINAL plaintext for forwarding. Do NOT re-serialize
+	// the modified event: DecryptEventPositions injects Parameters[4]/[5]
+	// (posX/posY) into the event, and sending the Albion client an event it
+	// does not expect causes a disconnect/reconnect. The decrypted event
+	// (with positions) is broadcast via onEvent for the radar WebSocket; the
+	// game client receives the original event bytes, re-encrypted with the
+	// proxy-client session key.
+	reencrypted, err := s.encryptPayload(plaintext)
 	if err != nil {
 		return event, nil, err
 	}
@@ -593,7 +599,20 @@ func (p *proxy) handleEncrypted(payload []byte, key string, dir Direction, raddr
 		return
 	}
 
-	event, reencrypted, err := sess.processEncryptedEvent(payload)
+	// The 12-byte Photon header is plaintext; only the command payload after
+	// it is AES-encrypted. Strip the header before decryption so the session
+	// receives raw ciphertext, then prepend it back to the re-encrypted
+	// payload so the client gets a well-formed packet.
+	ciphertext, ok := extractEncryptedPayload(payload)
+	if !ok {
+		if p.onError != nil {
+			p.onError(errors.New("handleEncrypted: malformed encrypted packet"))
+		}
+		p.forwardClient(payload, raddr)
+		return
+	}
+
+	event, reencrypted, err := sess.processEncryptedEvent(ciphertext)
 	if err != nil {
 		if p.onError != nil {
 			p.onError(err)
@@ -608,7 +627,14 @@ func (p *proxy) handleEncrypted(payload []byte, key string, dir Direction, raddr
 	}
 
 	if reencrypted != nil {
-		p.forwardClient(reencrypted, raddr)
+		// Rebuild the full Photon packet: original plaintext header +
+		// re-encrypted original event bytes. The re-encrypted payload is the
+		// unmodified event (no injected position parameters), so the Albion
+		// client receives an event it expects and does not disconnect.
+		full := make([]byte, 0, photonPHeaderLen+len(reencrypted))
+		full = append(full, payload[:photonPHeaderLen]...)
+		full = append(full, reencrypted...)
+		p.forwardClient(full, raddr)
 	} else {
 		p.forwardClient(payload, raddr)
 	}
