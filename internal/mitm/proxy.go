@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -14,9 +15,15 @@ import (
 	"github.com/nospy/albion-openradar/internal/photon/eventcodes"
 )
 
-// PhotonMsgType mirrors the command message types used in Photon packets.
+// Photon command message types (mirrors unexported constants in the photon
+// package so this package can inspect unencrypted commands without importing
+// internals).
 const (
-	msgTypeEncrypted = byte(131)
+	msgTypeRequest    = byte(2)
+	msgTypeResponse   = byte(3)
+	msgTypeResponseAlt = byte(7)
+	msgTypeEvent      = byte(4)
+	msgTypeEncrypted  = byte(131)
 )
 
 // direction describes which side of the proxy a packet flows from/to.
@@ -27,18 +34,35 @@ const (
 	dirServerToClient
 )
 
+// sessionKey uniquely identifies a session by client address and direction.
+type sessionKey struct {
+	addr string
+	dir  direction
+}
+
 // session holds the cryptographic state for one MITM session between the
 // Albion client and the game server. The proxy performs two independent
 // Diffie-Hellman exchanges (client<->proxy and proxy<->server), yielding
 // separate AES keys for each direction.
+//
+// For a given direction, the proxy derives two keys:
+//   - decryptCrypto: derived from the peer's public key + our private key,
+//     used to decrypt traffic arriving from the peer.
+//   - encryptCrypto: derived from the remote side's public key + our private
+//     key, used to encrypt traffic forwarded toward the remote side.
+//
+// Both keys are required before the session is "ready" to decrypt/re-encrypt
+// packets.
 type session struct {
 	mu           sync.RWMutex
 	dh           *DH
 	dir          direction
 	privateKey   *big.Int
 	publicKey    []byte
-	peerPublic   []byte // set when the peer's DH public value is observed
-	crypto       *PhotonCrypto
+	peerPublic   []byte // peer's DH public value (observed from the wire)
+	remotePublic []byte // remote side's DH public value (observed from the wire)
+	decryptCrypto *PhotonCrypto
+	encryptCrypto  *PhotonCrypto
 	xorCode      *XorCode
 	posDecrypter *PositionDecrypter
 	ready        bool
@@ -48,10 +72,10 @@ type session struct {
 // newSession creates a MITM session for one direction.
 func newSession(dh *DH, dir direction, posDecrypter *PositionDecrypter) *session {
 	return &session{
-		dh:           dh,
-		dir:          dir,
+		dh:          dh,
+		dir:         dir,
 		posDecrypter: posDecrypter,
-		readyChan:    make(chan struct{}),
+		readyChan:   make(chan struct{}),
 	}
 }
 
@@ -74,14 +98,11 @@ func (s *session) startDH() ([]byte, error) {
 	return s.publicKey, nil
 }
 
-// setPeerPublic records the peer's DH public value and derives the shared
-// secret + AES key. Idempotent.
+// setPeerPublic records the peer's DH public value and derives the decrypt
+// AES key (shared = peerPublic^privateKey). Idempotent.
 func (s *session) setPeerPublic(peerPublic []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ready {
-		return nil
-	}
 	if s.privateKey == nil {
 		return errors.New("session: local DH key not generated")
 	}
@@ -92,10 +113,38 @@ func (s *session) setPeerPublic(peerPublic []byte) error {
 	if err != nil {
 		return err
 	}
-	s.crypto = crypto
-	s.ready = true
-	close(s.readyChan)
+	s.decryptCrypto = crypto
+	s.maybeReady()
 	return nil
+}
+
+// setRemotePublic records the remote side's DH public value and derives the
+// encrypt AES key (shared = remotePublic^privateKey). Idempotent.
+func (s *session) setRemotePublic(remotePublic []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.privateKey == nil {
+		return errors.New("session: local DH key not generated")
+	}
+	s.remotePublic = make([]byte, len(remotePublic))
+	copy(s.remotePublic, remotePublic)
+	shared := s.dh.SharedSecretBytes(new(big.Int).SetBytes(remotePublic), s.privateKey)
+	crypto, err := NewPhotonCrypto(shared)
+	if err != nil {
+		return err
+	}
+	s.encryptCrypto = crypto
+	s.maybeReady()
+	return nil
+}
+
+// maybeReady marks the session ready once both decrypt and encrypt keys are
+// available. Idempotent.
+func (s *session) maybeReady() {
+	if s.decryptCrypto != nil && s.encryptCrypto != nil && !s.ready {
+		s.ready = true
+		close(s.readyChan)
+	}
 }
 
 // readyWait blocks until the session's DH exchange is complete.
@@ -108,14 +157,22 @@ func (s *session) readyWait(timeout time.Duration) bool {
 	}
 }
 
-// Crypto returns the session's PhotonCrypto, or nil if not yet ready.
+// Crypto returns the session's decrypt PhotonCrypto, or nil if not yet ready.
 func (s *session) Crypto() *PhotonCrypto {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.crypto
+	return s.decryptCrypto
 }
 
-// IsReady reports whether the DH exchange is complete.
+// EncryptCrypto returns the session's encrypt PhotonCrypto, or nil if not yet
+// ready.
+func (s *session) EncryptCrypto() *PhotonCrypto {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.encryptCrypto
+}
+
+// IsReady reports whether both DH keys are established.
 func (s *session) IsReady() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -126,7 +183,7 @@ func (s *session) IsReady() bool {
 // decrypted plaintext.
 func (s *session) decryptPayload(ciphertext []byte) ([]byte, error) {
 	s.mu.RLock()
-	c := s.crypto
+	c := s.decryptCrypto
 	s.mu.RUnlock()
 	if c == nil {
 		return nil, ErrSessionNotReady
@@ -137,7 +194,7 @@ func (s *session) decryptPayload(ciphertext []byte) ([]byte, error) {
 // encryptPayload encrypts a Photon command payload.
 func (s *session) encryptPayload(plaintext []byte) ([]byte, error) {
 	s.mu.RLock()
-	c := s.crypto
+	c := s.encryptCrypto
 	s.mu.RUnlock()
 	if c == nil {
 		return nil, ErrSessionNotReady
@@ -146,7 +203,8 @@ func (s *session) encryptPayload(plaintext []byte) ([]byte, error) {
 }
 
 // processEncryptedEvent takes an encrypted event payload, decrypts it,
-// deserializes it, applies position decryption, and returns the event.
+// deserializes it, applies position decryption, and returns the event along
+// with the re-encrypted payload ready for forwarding.
 func (s *session) processEncryptedEvent(encrypted []byte) (*photon.EventData, []byte, error) {
 	plaintext, err := s.decryptPayload(encrypted)
 	if err != nil {
@@ -209,44 +267,48 @@ func appendParameterTable(buf []byte, params map[byte]any) []byte {
 }
 
 func appendCompressedInt(buf []byte, n int) []byte {
-	if n >= 0 && n < 128 {
-		return append(buf, byte(n))
+	// LEB128 varint encoding, matching the Photon wire format consumed by
+	// readCompressedUint32/readCount in the photon deserializer.
+	for n >= 128 {
+		buf = append(buf, byte(n&0x7f|0x80))
+		n >>= 7
 	}
-	buf = append(buf, 0x80)
-	buf = binary.BigEndian.AppendUint32(buf, uint32(n))
+	buf = append(buf, byte(n))
 	return buf
 }
 
 func appendTypeAndValue(buf []byte, val any) []byte {
 	switch v := val.(type) {
 	case byte:
-		buf = append(buf, 0x0D) // typeByte
+		buf = append(buf, 3) // photon.typeByte
 		buf = append(buf, v)
 	case int32:
-		buf = append(buf, 0x24) // typeInt1 (custom tag for int32)
+		buf = append(buf, 15) // photon.typeLong1 (4-byte signed int)
 		buf = binary.BigEndian.AppendUint32(buf, uint32(v))
 	case int16:
-		buf = append(buf, 0x11) // typeShort
+		buf = append(buf, 4) // photon.typeShort
 		buf = binary.BigEndian.AppendUint16(buf, uint16(v))
 	case float32:
-		buf = append(buf, 0x0C) // typeFloat
+		buf = append(buf, 5) // photon.typeFloat
 		buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(v))
 	case float64:
-		buf = append(buf, 0x0E) // typeDouble
+		buf = append(buf, 6) // photon.typeDouble
 		buf = binary.LittleEndian.AppendUint64(buf, math.Float64bits(v))
 	case string:
-		buf = append(buf, 0x0F) // typeString
+		buf = append(buf, 7) // photon.typeString
 		buf = appendString(buf, v)
 	case []byte:
-		buf = append(buf, 0x1D) // typeCustom (ByteArray)
+		buf = append(buf, 19) // photon.typeCustom
+		buf = append(buf, byte(0)) // custom type ID
 		buf = appendCompressedInt(buf, len(v))
 		buf = append(buf, v...)
 	case photon.ByteArray:
-		buf = append(buf, 0x1D)
+		buf = append(buf, 19) // photon.typeCustom
+		buf = append(buf, byte(0)) // custom type ID
 		buf = appendCompressedInt(buf, len(v))
 		buf = append(buf, []byte(v)...)
 	default:
-		buf = append(buf, 0x00) // typeNull
+		buf = append(buf, 8) // photon.typeNull
 	}
 	return buf
 }
@@ -257,22 +319,44 @@ func appendString(buf []byte, s string) []byte {
 	return buf
 }
 
-// extractXorCode attempts to extract the 8-byte XorCode from a KeySync
-// event's parameters. Returns the code and true if found.
+// extractXorCode extracts the 8-byte XorCode from a KeySync event's
+// parameters. XorCode is carried in KeySync events (code 602) via
+// Parameters[252] (event.Code is a byte and cannot hold 602); the XorCode
+// itself is at Parameters[2]. Returns the code and true if found.
 func extractXorCode(params map[byte]any) ([]byte, bool) {
-	for _, val := range params {
-		switch v := val.(type) {
+	realCode, ok := params[252].(int16)
+	if !ok || realCode != int16(eventcodes.KeySync) {
+		return nil, false
+	}
+	code, ok := params[2].(photon.ByteArray)
+	if !ok || len(code) < 8 {
+		code2, ok2 := params[2].([]byte)
+		if !ok2 || len(code2) < 8 {
+			return nil, false
+		}
+		code = photon.ByteArray(code2)
+	}
+	return code[:8], true
+}
+
+// findByteArrayParam scans a parameter map for a ByteArray value of exactly
+// the given size. It returns the raw bytes of the first match, or nil. This
+// is used to locate Diffie-Hellman public keys in deserialized Photon
+// operations during DH interception.
+func findByteArrayParam(params map[byte]any, size int) []byte {
+	for _, v := range params {
+		switch ba := v.(type) {
 		case photon.ByteArray:
-			if len(v) >= 8 {
-				return v[:8], true
+			if len(ba) == size {
+				return []byte(ba)
 			}
 		case []byte:
-			if len(v) >= 8 {
-				return v[:8], true
+			if len(ba) == size {
+				return ba
 			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // proxy is the UDP MITM proxy. It binds to ListenAddr, forwards traffic to
@@ -282,7 +366,7 @@ type proxy struct {
 	dh           *DH
 	conn         *net.UDPConn
 	serverConn   *net.UDPConn
-	sessions     map[string]*session
+	sessions     map[sessionKey]*session
 	sessionsMu   sync.RWMutex
 	posDecrypter *PositionDecrypter
 	onEvent      func(*photon.EventData)
@@ -325,7 +409,7 @@ func NewProxy(cfg Config, onEvent func(*photon.EventData), onEncrypted func(), o
 		proxy: proxy{
 			cfg:          cfg,
 			dh:           dh,
-			sessions:     make(map[string]*session),
+			sessions:     make(map[sessionKey]*session),
 			posDecrypter: NewPositionDecrypter(),
 			onEvent:      onEvent,
 			onEncrypted:  onEncrypted,
@@ -410,21 +494,29 @@ func (p *proxy) loop() {
 
 // handleClientPacket processes a packet from the Albion client.
 //
-// Status note: the crypto layer (DH session, AES-256-CBC, XorCode extraction
-// from KeySync, XOR position decryption in events 3/29) is fully implemented
-// and unit-tested. The remaining work for a fully transparent MITM is
-// intercepting the Photon DH operation requests/responses and substituting
-// the proxy's public keys, then re-encrypting every forwarded command with
-// the per-direction session key. Currently, unencrypted packets are parsed
-// and forwarded, and encrypted packets are forwarded as-is until the session
-// DH completes; once keys are available, decryptable events flow through
-// processEncryptedEvent.
+// Encrypted packets (photon header flags == 1) are decrypted, processed
+// (XorCode extraction, position decryption), and re-encrypted for forwarding
+// once the session's DH exchange is complete. Before DH completes they are
+// forwarded verbatim so the handshake can proceed.
+//
+// Unencrypted packets are scanned for Diffie-Hellman public keys; when a
+// peer's public key is observed it is substituted with the proxy's own public
+// key and the peer's key is recorded so the session keys can be derived.
 func (p *proxy) handleClientPacket(payload []byte, raddr *net.UDPAddr) {
 	key := "unknown"
 	if raddr != nil {
 		key = raddr.String()
 	}
-	_ = p.getOrCreateSession(key, dirClientToServer)
+
+	// Detect encrypted packets (flags == 1 at photon header offset 2).
+	if len(payload) >= photonPHeaderLen && payload[2] == 1 {
+		p.handleEncrypted(payload, key, dirClientToServer, raddr)
+		return
+	}
+
+	// Unencrypted packet: intercept DH keys, parse for event passthrough,
+	// then forward (possibly with substituted public key).
+	payload = p.interceptDHKeys(payload, key, dirClientToServer)
 
 	parser := photon.NewPhotonParser(
 		func(ev *photon.EventData) {
@@ -438,17 +530,45 @@ func (p *proxy) handleClientPacket(payload []byte, raddr *net.UDPAddr) {
 		}
 	}
 
-	// Detect encrypted packets (flags == 1 at photon header offset 2).
-	if len(payload) >= photonPHeaderLen && payload[2] == 1 {
-		if p.onEncrypted != nil {
-			p.onEncrypted()
-		}
+	_ = parser.ReceivePacket(payload)
+	p.forwardClient(payload, raddr)
+}
+
+// handleEncrypted processes an encrypted packet for a given direction. When
+// the session is ready it decrypts, processes (position decryption), and
+// re-encrypts the payload; otherwise it falls back to forwarding verbatim.
+func (p *proxy) handleEncrypted(payload []byte, key string, dir direction, raddr *net.UDPAddr) {
+	sess := p.getOrCreateSessionDir(key, dir)
+
+	if p.onEncrypted != nil {
+		p.onEncrypted()
+	}
+
+	if !sess.IsReady() {
+		// DH not complete yet: forward verbatim so the handshake proceeds.
 		p.forwardClient(payload, raddr)
 		return
 	}
 
-	_ = parser.ReceivePacket(payload)
-	p.forwardClient(payload, raddr)
+	event, reencrypted, err := sess.processEncryptedEvent(payload)
+	if err != nil {
+		if p.onError != nil {
+			p.onError(err)
+		}
+		// Fall back to forwarding verbatim on any processing failure.
+		p.forwardClient(payload, raddr)
+		return
+	}
+
+	if p.onEvent != nil && event != nil {
+		p.onEvent(event)
+	}
+
+	if reencrypted != nil {
+		p.forwardClient(reencrypted, raddr)
+	} else {
+		p.forwardClient(payload, raddr)
+	}
 }
 
 // forwardToServer sends a packet upstream to the Albion game server.
@@ -536,8 +656,10 @@ func (p *proxy) ensureFlow(clientAddr *net.UDPAddr) *clientFlow {
 }
 
 // serveFlow reads the game server's replies for one client and relays them
-// back to that client. The relay is a pass-through: without DH rewriting the
-// proxy does not possess the session keys, so bytes are forwarded verbatim.
+// back to that client. Encrypted packets are decrypted, processed (position
+// decryption), and re-encrypted once the session's DH exchange is complete;
+// before that they are forwarded verbatim. Unencrypted packets are scanned
+// for DH public keys.
 func (p *proxy) serveFlow(f *clientFlow) {
 	defer p.flowsDone.Done()
 	buf := make([]byte, 65535)
@@ -555,6 +677,17 @@ func (p *proxy) serveFlow(f *clientFlow) {
 		}
 		payload := make([]byte, n)
 		copy(payload, buf[:n])
+
+		key := f.clientAddr.String()
+
+		// Detect encrypted packets (flags == 1 at photon header offset 2).
+		if len(payload) >= photonPHeaderLen && payload[2] == 1 {
+			p.handleEncrypted(payload, key, dirServerToClient, f.clientAddr)
+			continue
+		}
+
+		// Unencrypted packet: intercept DH keys, then forward.
+		payload = p.interceptDHKeys(payload, key, dirServerToClient)
 		p.forwardToClient(f.clientAddr, payload)
 	}
 }
@@ -587,22 +720,350 @@ func (p *proxy) removeFlow(addr *net.UDPAddr) {
 	p.flowsMu.Unlock()
 }
 
-// getOrCreateSession returns the session for a remote address, creating it
-// if needed and starting the DH exchange.
-func (p *proxy) getOrCreateSession(addr string, dir direction) *session {
+// getOrCreateSessionDir returns the session for a remote address and
+// direction, creating it if needed and starting the DH exchange
+// synchronously so the public key is immediately available.
+func (p *proxy) getOrCreateSessionDir(addr string, dir direction) *session {
 	p.sessionsMu.Lock()
 	defer p.sessionsMu.Unlock()
-	if s, ok := p.sessions[addr]; ok {
+	k := sessionKey{addr: addr, dir: dir}
+	if s, ok := p.sessions[k]; ok {
 		return s
 	}
 	sess := newSession(p.dh, dir, p.posDecrypter)
-	p.sessions[addr] = sess
-	go func() {
-		if _, err := sess.startDH(); err != nil && p.onError != nil {
-			p.onError(err)
-		}
-	}()
+	p.sessions[k] = sess
+	// Generate the DH key pair synchronously so the public key is available
+	// immediately for interception.
+	if _, err := sess.startDH(); err != nil && p.onError != nil {
+		p.onError(err)
+	}
 	return sess
+}
+
+// interceptDHKeys scans an unencrypted Photon packet for Diffie-Hellman
+// public keys. When a peer's public key (a ByteArray parameter of prime
+// byte length) is observed in an operation request or response, it is:
+//   1. Recorded on the session so the AES decrypt key can be derived.
+//   2. Substituted with the proxy's own public key in the raw payload bytes
+//      so the remote side establishes a key with the proxy instead.
+//
+// The (possibly modified) payload is returned.
+func (p *proxy) interceptDHKeys(payload []byte, addr string, dir direction) []byte {
+	if len(payload) < photonPHeaderLen {
+		return payload
+	}
+	if payload[2] == 1 {
+		return payload // encrypted: nothing to intercept
+	}
+
+	primeByteLen := (p.dh.prime.BitLen() + 7) / 8
+
+	sess := p.getOrCreateSessionDir(addr, dir)
+
+	// Determine the opposite direction so we can cross-update the paired
+	// session (each direction needs both peers' public keys).
+	var oppDir direction
+	if dir == dirClientToServer {
+		oppDir = dirServerToClient
+	} else {
+		oppDir = dirClientToServer
+	}
+	oppSess := p.getOrCreateSessionDir(addr, oppDir)
+
+	// Parse the photon header and walk the commands, looking for ByteArray
+	// parameters of prime byte length that represent DH public keys.
+	offset := 2 // skip peerId
+	offset++    // flags
+	if offset+1 > len(payload) {
+		return payload
+	}
+	commandCount := int(payload[offset])
+	offset++
+	offset += 8 // skip timestamp + challenge
+
+	var replaced bool
+
+	for i := 0; i < commandCount; i++ {
+		if offset+12 > len(payload) {
+			break
+		}
+		offset += 4 // skip cmdType, channelId, commandFlags, reserved
+		cmdLen := int(binary.BigEndian.Uint32(payload[offset:]))
+		offset += 4
+		offset += 4 // skip reliableSequenceNumber
+		cmdLen -= 12 // commandHeaderLength
+
+		if cmdLen < 2 || offset+cmdLen > len(payload) {
+			break
+		}
+
+		offset++ // signalByte
+		if offset >= len(payload) {
+			break
+		}
+		msgType := payload[offset]
+		offset++
+		cmdLen -= 2
+
+		dataEnd := offset + cmdLen
+
+		// Only unencrypted requests/responses carry DH public keys.
+		if msgType == msgTypeRequest || msgType == msgTypeResponse || msgType == msgTypeResponseAlt {
+			data := payload[offset:dataEnd]
+			peerPub := p.findDHPublicKey(data, msgType, primeByteLen)
+			if peerPub != nil && !replaced {
+				// Record the peer's public key on this session (decrypt key).
+				if err := sess.setPeerPublic(peerPub); err != nil {
+					if p.onError != nil {
+						p.onError(err)
+					}
+				}
+				// Record the same bytes as the remote key on the opposite
+				// session (encrypt key).
+				if err := oppSess.setRemotePublic(peerPub); err != nil {
+					if p.onError != nil {
+						p.onError(err)
+					}
+				}
+
+				// Substitute the proxy's public key for the peer's key in
+				// the raw payload. Both keys are padded to primeByteLen, so
+				// the byte count matches.
+				ourPub := sess.publicKey
+				if len(ourPub) == len(peerPub) {
+					idx := bytes.Index(payload, peerPub)
+					if idx >= 0 {
+						copy(payload[idx:idx+len(ourPub)], ourPub)
+						replaced = true
+					}
+				}
+			}
+		}
+
+		offset = dataEnd
+	}
+
+	return payload
+}
+
+// findDHPublicKey scans the data payload of an unencrypted Photon operation
+// (request or response) and returns the first ByteArray parameter of exactly
+// primeByteLen size, which is treated as a Diffie-Hellman public key. The
+// msgType determines whether the payload starts with an operation code
+// (request) or an operation code + return code (response).
+func (p *proxy) findDHPublicKey(data []byte, msgType byte, primeByteLen int) []byte {
+	if len(data) < 1 {
+		return nil
+	}
+	buf := bytes.NewBuffer(data)
+
+	// Skip operation code.
+	if _, err := buf.ReadByte(); err != nil {
+		return nil
+	}
+
+	// Responses carry a 2-byte return code after the op code.
+	if msgType == msgTypeResponse || msgType == msgTypeResponseAlt {
+		if buf.Len() < 2 {
+			return nil
+		}
+		buf.Next(2)
+		// Responses may carry a debug message before the parameter table.
+		// Attempt to read and skip it; if it isn't a string we ignore it.
+		if buf.Len() > 0 {
+			tc, err := buf.ReadByte()
+			if err == nil {
+				skipDeserializedValue(buf, tc)
+			}
+		}
+	}
+
+	// Read parameter table count.
+	if buf.Len() < 1 {
+		return nil
+	}
+	count := int(readCompressedUint32(buf))
+
+	for i := 0; i < count && buf.Len() > 0; i++ {
+		if buf.Len() < 2 {
+			break
+		}
+		_, err := buf.ReadByte() // parameter key
+		if err != nil {
+			break
+		}
+		tc, err := buf.ReadByte() // parameter type
+		if err != nil {
+			break
+		}
+
+		if tc == 0x13 {
+			// ByteArray / custom type: [customTypeID byte] + compressed int length + raw bytes.
+			// typeCustom carries an extra custom-type-id byte before the size.
+			if buf.Len() < 1 {
+				break
+			}
+			buf.Next(1) // skip custom type ID
+			if buf.Len() < 1 {
+				break
+			}
+			// Read compressed int length.
+			ln := readCompressedUint32(buf)
+			if int(ln) == primeByteLen && buf.Len() >= int(ln) {
+				ba := make([]byte, ln)
+				if _, err := buf.Read(ba); err == nil {
+					return ba
+				}
+			}
+			// Skip the bytes regardless.
+			if int(ln) <= buf.Len() {
+				buf.Next(int(ln))
+			}
+		} else {
+			skipDeserializedValue(buf, tc)
+		}
+	}
+
+	return nil
+}
+
+// skipDeserializedValue advances buf past a single serialized value of the
+// given type code, mirroring photon.deserialize's wire format. It is
+// best-effort: on truncation it stops without error.
+func skipDeserializedValue(buf *bytes.Buffer, tc byte) {
+	switch tc {
+	case 0: // typeUnknown / typeNull
+		return
+	case 2: // typeBoolean
+		buf.Next(1)
+	case 3: // typeByte
+		buf.Next(1)
+	case 4: // typeShort
+		buf.Next(2)
+	case 5: // typeFloat
+		buf.Next(4)
+	case 6: // typeDouble
+		buf.Next(8)
+	case 7: // typeString
+		n := readCompressedUint32(buf)
+		if int(n) <= buf.Len() {
+			buf.Next(int(n))
+		}
+	case 9: // typeCompressedInt
+		readCompressedUint32(buf)
+	case 10: // typeCompressedLong
+		readCompressedUint64(buf)
+	case 11: // typeInt1
+		buf.Next(1)
+	case 12: // typeInt1Neg
+		buf.Next(1)
+	case 13: // typeInt2
+		buf.Next(2)
+	case 14: // typeInt2Neg
+		buf.Next(2)
+	case 15: // typeLong1
+		buf.Next(1)
+	case 16: // typeLong1Neg
+		buf.Next(1)
+	case 17: // typeLong2
+		buf.Next(4)
+	case 18: // typeLong2Neg
+		buf.Next(4)
+	case 19: // typeCustom (ByteArray): [customTypeID byte] + compressed int length + raw bytes
+		if buf.Len() < 1 {
+			return
+		}
+		buf.Next(1) // skip custom type ID
+		n := readCompressedUint32(buf)
+		if int(n) <= buf.Len() {
+			buf.Next(int(n))
+		}
+	case 20: // typeDictionary
+		skipHashtable(buf)
+	case 21: // typeHashtable
+		skipHashtable(buf)
+	case 23: // typeObjectArray
+		skipArray(buf)
+	default:
+		if tc&0x80 != 0 { // typeArray bit
+			elem := tc &^ 0x80
+			n := readCompressedUint32(buf)
+			for i := uint32(0); i < n && buf.Len() > 0; i++ {
+				skipDeserializedValue(buf, elem)
+			}
+		}
+	}
+}
+
+func skipHashtable(buf *bytes.Buffer) {
+	if buf.Len() < 2 {
+		return
+	}
+	buf.Next(2) // keyTC + valTC
+	n := readCompressedUint32(buf)
+	for i := uint32(0); i < n && buf.Len() > 0; i++ {
+		if buf.Len() < 1 {
+			return
+		}
+		kt, _ := buf.ReadByte()
+		skipDeserializedValue(buf, kt)
+		if buf.Len() < 1 {
+			return
+		}
+		vt, _ := buf.ReadByte()
+		skipDeserializedValue(buf, vt)
+	}
+}
+
+func skipArray(buf *bytes.Buffer) {
+	n := readCompressedUint32(buf)
+	if buf.Len() < 1 {
+		return
+	}
+	tc, _ := buf.ReadByte()
+	for i := uint32(0); i < n && buf.Len() > 0; i++ {
+		skipDeserializedValue(buf, tc)
+	}
+}
+
+// readCompressedUint64 reads a variable-length uint64 (7 bits per byte).
+func readCompressedUint64(buf *bytes.Buffer) uint64 {
+	var value uint64
+	shift := uint(0)
+	for {
+		b, err := buf.ReadByte()
+		if err != nil {
+			return 0
+		}
+		value |= uint64(b&0x7f) << shift
+		if b&0x80 == 0 {
+			return value
+		}
+		shift += 7
+		if shift >= 70 {
+			return 0
+		}
+	}
+}
+
+// readCompressedUint32 reads a variable-length uint32 (7 bits per byte).
+func readCompressedUint32(buf *bytes.Buffer) uint32 {
+	var value uint32
+	shift := uint(0)
+	for {
+		b, err := buf.ReadByte()
+		if err != nil {
+			return 0
+		}
+		value |= uint32(b&0x7f) << shift
+		if b&0x80 == 0 {
+			return value
+		}
+		shift += 7
+		if shift >= 35 {
+			return 0
+		}
+	}
 }
 
 // Stop shuts down the proxy.
