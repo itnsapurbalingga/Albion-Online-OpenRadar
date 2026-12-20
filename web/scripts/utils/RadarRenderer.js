@@ -444,6 +444,9 @@ export class RadarRenderer {
     renderPlayerList(ctx, pipMode = false) {
         if (!this.handlers.playersHandler) return;
 
+        // Respect the detection setting so callers can render directly.
+        if (!settingsSync.getBool('settingPlayersDetect')) return;
+
         const playersByType = this.handlers.playersHandler.getPlayersByType();
         const allPlayers = pipMode
             ? [...playersByType.hostile, ...playersByType.faction]   // PiP: threat only, no passive
@@ -522,8 +525,8 @@ export class RadarRenderer {
                 ctx.roundRect(x, y, cardWidth, cardHeight, radius);
                 ctx.fill();
 
-                // Player name color by faction city
-                let nameColor = '#fff';
+                // Player name color by faction city (always set below)
+                let nameColor;
                 if (player.isFactionPlayer?.()) {
                     nameColor = FACTION_NAME_COLORS[player.faction] ?? '#fff';
                 } else if (player.isHostile?.()) {

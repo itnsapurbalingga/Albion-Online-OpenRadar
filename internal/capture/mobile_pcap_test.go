@@ -42,9 +42,9 @@ func TestReadPCAPStreamForwardsAlbionUDP(t *testing.T) {
 	stream := makePCAPStream(t, 52000, AlbionPort, want)
 	var got [][]byte
 
-	if err := readPCAPStream(bytes.NewReader(stream), func(payload []byte) {
+	if err := readPCAPStream(bytes.NewReader(stream), func(payload []byte, _ bool) {
 		got = append(got, append([]byte(nil), payload...))
-	}); err != nil {
+	}, ParsePortSet(AlbionPorts)); err != nil {
 		t.Fatalf("readPCAPStream: %v", err)
 	}
 	if len(got) != 1 || !bytes.Equal(got[0], want) {
@@ -55,7 +55,7 @@ func TestReadPCAPStreamForwardsAlbionUDP(t *testing.T) {
 func TestReadPCAPStreamIgnoresOtherUDPPorts(t *testing.T) {
 	stream := makePCAPStream(t, 52000, 53, []byte("dns"))
 	called := false
-	if err := readPCAPStream(bytes.NewReader(stream), func([]byte) { called = true }); err != nil {
+	if err := readPCAPStream(bytes.NewReader(stream), func([]byte, bool) { called = true }, ParsePortSet(AlbionPorts)); err != nil {
 		t.Fatalf("readPCAPStream: %v", err)
 	}
 	if called {
@@ -63,8 +63,36 @@ func TestReadPCAPStreamIgnoresOtherUDPPorts(t *testing.T) {
 	}
 }
 
+func TestReadPCAPStreamDirectionClientToServer(t *testing.T) {
+	// Client high port -> Albion server port: client->server (serverToClient=false).
+	stream := makePCAPStream(t, 52000, AlbionPort, []byte("c2s"))
+	var gotDirs []bool
+	if err := readPCAPStream(bytes.NewReader(stream), func(_ []byte, serverToClient bool) {
+		gotDirs = append(gotDirs, serverToClient)
+	}, ParsePortSet(AlbionPorts)); err != nil {
+		t.Fatalf("readPCAPStream: %v", err)
+	}
+	if len(gotDirs) != 1 || gotDirs[0] {
+		t.Fatalf("serverToClient = %v, want false for client->server", gotDirs)
+	}
+}
+
+func TestReadPCAPStreamDirectionServerToClient(t *testing.T) {
+	// Albion server port -> client high port: server->client (serverToClient=true).
+	stream := makePCAPStream(t, AlbionPort, 52000, []byte("s2c"))
+	var gotDirs []bool
+	if err := readPCAPStream(bytes.NewReader(stream), func(_ []byte, serverToClient bool) {
+		gotDirs = append(gotDirs, serverToClient)
+	}, ParsePortSet(AlbionPorts)); err != nil {
+		t.Fatalf("readPCAPStream: %v", err)
+	}
+	if len(gotDirs) != 1 || !gotDirs[0] {
+		t.Fatalf("serverToClient = %v, want true for server->client", gotDirs)
+	}
+}
+
 func TestReadPCAPStreamRejectsInvalidHeader(t *testing.T) {
-	if err := readPCAPStream(bytes.NewReader([]byte("not a pcap")), func([]byte) {}); err == nil {
+	if err := readPCAPStream(bytes.NewReader([]byte("not a pcap")), func([]byte, bool) {}, ParsePortSet(AlbionPorts)); err == nil {
 		t.Fatal("expected invalid PCAP header error")
 	}
 }

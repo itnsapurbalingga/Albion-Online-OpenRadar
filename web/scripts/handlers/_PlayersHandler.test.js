@@ -24,7 +24,7 @@ vi.mock('../data/ZonesDatabase.js', async importOriginal => ({
     },
 }));
 
-const {PlayersHandler} = await import('./PlayersHandler.js');
+const {PlayersHandler, Player} = await import('./PlayersHandler.js');
 const alertSound = (await import('../utils/AlertSound.js')).default;
 const settingsSync = (await import('../utils/SettingsSync.js')).default;
 const zonesDatabase = (await import('../data/ZonesDatabase.js')).default;
@@ -124,6 +124,28 @@ describe('PlayersHandler', () => {
             handler.handleNewPlayerEvent(42, params);
 
             expect(handler.getSize()).toBe(1);
+        });
+
+        // MITM-decrypted spawn position (Parameters[4]/[5] on NewCharacter)
+        // ---------------------------------------------------------------------------
+        test('synthetic: new player uses decrypted spawn posX/posY and hasPosition', () => {
+            handler.handleNewPlayerEvent(77, {1: 'Alice', 4: 42.5, 5: -17.25, 8: '', 53: 0, 51: null, 40: [], 43: []});
+
+            const player = handler.playersList.find(p => p.id === 77);
+            expect(player).toBeDefined();
+            expect(player.posX).toBe(42.5);
+            expect(player.posY).toBe(-17.25);
+            expect(player.hasPosition).toBe(true);
+        });
+
+        test('synthetic: new player without spawn position starts at (0,0) without hasPosition', () => {
+            handler.handleNewPlayerEvent(78, {1: 'Bob', 8: '', 53: 0, 51: null, 40: [], 43: []});
+
+            const player = handler.playersList.find(p => p.id === 78);
+            expect(player).toBeDefined();
+            expect(player.posX).toBe(0);
+            expect(player.posY).toBe(0);
+            expect(player.hasPosition).toBe(false);
         });
 
         // @verified 2026-04-18: duplicate spawn still returns 2 (the normal return value of the method).
@@ -635,6 +657,28 @@ describe('PlayersHandler', () => {
     });
 
     // ---------------------------------------------------------------------------
+    // Remote player position (Move event 3, decrypted via MITM)
+    // ---------------------------------------------------------------------------
+    describe('updatePlayerPosition', () => {
+        // @verified 2026-04-18: Move event dispatches posX/posY to playersHandler.
+        test('synthetic: sets posX and posY on the matching player', () => {
+            handler.playersList.push(new Player(100, 200, 77, 'Tester', 'TestGuild', 0, null, null, null));
+            handler.updatePlayerPosition(77, 42.5, -17.25);
+
+            const player = handler.playersList.find(p => p.id === 77);
+            expect(player).toBeDefined();
+            expect(player.posX).toBe(42.5);
+            expect(player.posY).toBe(-17.25);
+            expect(player.lastUpdateTime).toBeGreaterThan(0);
+        });
+
+        test('synthetic: unknown id is a no-op', () => {
+            handler.updatePlayerPosition(999999, 1, 2);
+            expect(handler.playersList.find(p => p.id === 999999)).toBeUndefined();
+        });
+    });
+
+    // ---------------------------------------------------------------------------
     // Lifecycle
     // ---------------------------------------------------------------------------
     describe('lifecycle', () => {
@@ -720,6 +764,8 @@ describe('PlayersHandler', () => {
             });
             handler.handleNewPlayerEvent(1, {1: 'Passive', 8: '', 53: 0, 51: null, 40: [], 43: []});
             handler.handleNewPlayerEvent(2, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
+            handler.updatePlayerPosition(1, 100, 100);
+            handler.updatePlayerPosition(2, 200, 200);
 
             const result = handler.getFilteredPlayers();
 
@@ -912,9 +958,14 @@ describe('PlayersHandler', () => {
 
         const spawnAll = async scenario => {
             const fx = await loadFixture('players', scenario);
+            let i = 0;
             for (const msg of fx.messages) {
                 const p = normalizeParams(msg.parameters);
                 handler.handleNewPlayerEvent(p[0], p);
+                // Give each spawned player a live position so they pass the
+                // hasPosition filter used by getFilteredPlayers().
+                handler.updatePlayerPosition(p[0], 10 + i * 5, 10 + i * 5);
+                i++;
             }
             return fx.messages.map(m => m.parameters['0']);
         };

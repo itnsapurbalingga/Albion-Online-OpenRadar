@@ -80,7 +80,7 @@ func TestManagerReconfigureAddsRemoves(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 
 	if err := m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}, {Name: "b", Device: "b"}}); err != nil {
 		t.Fatalf("Reconfigure add: %v", err)
@@ -120,7 +120,7 @@ func TestManagerOpenFailureIsolatesOthers(t *testing.T) {
 	defer withStubFactory(t, map[string]error{"bad": errors.New("boom")})()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	err := m.Reconfigure([]NetworkInterface{
 		{Name: "good", Device: "good"},
 		{Name: "bad", Device: "bad"},
@@ -142,7 +142,7 @@ func TestManagerOpenFailureIsolatesOthers(t *testing.T) {
 func TestManagerCloseTwiceSafe(t *testing.T) {
 	defer withStubFactory(t, nil)()
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	_ = m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}})
 	m.Close(t.Context())
 	m.Close(t.Context())
@@ -151,7 +151,7 @@ func TestManagerCloseTwiceSafe(t *testing.T) {
 func TestManagerBytesReceivedAggregates(t *testing.T) {
 	defer withStubFactory(t, nil)()
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}, {Name: "b", Device: "b"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestManagerNoGoroutineLeak(t *testing.T) {
 	defer func() { managerStartWorker = prev }()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	_ = m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}, {Name: "b", Device: "b"}})
 
 	closeCtx, cancel := context.WithTimeout(t.Context(), 1*time.Second)
@@ -195,7 +195,7 @@ func TestManager_StartRecording_PropagatesToActive(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}}); err != nil {
 		t.Fatalf("Reconfigure: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestManager_StartRecording_AppliesToFutureCapturers(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 
 	dir := t.TempDir()
 	if err := m.StartRecording(dir); err != nil {
@@ -256,7 +256,7 @@ func TestManager_StartRecording_MultiInterface_PerCapturerFiles(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{
 		{Name: "alpha", Device: "alpha"},
 		{Name: "beta", Device: "beta"},
@@ -303,7 +303,7 @@ func TestManager_StopRecording_StopsAllActive(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{
 		{Name: "c", Device: "c"},
 		{Name: "d", Device: "d"},
@@ -369,7 +369,7 @@ func TestManager_StartRecording_TwiceReturnsNil(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}}); err != nil {
 		t.Fatalf("Reconfigure: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestManager_StartRecording_PartialFailureRecordsNothing(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{
 		{Name: "ok1", Device: "ok1"},
 		{Name: "broken", Device: "broken"},
@@ -436,7 +436,7 @@ func TestManager_Reconfigure_RecordingFailureResetsState(t *testing.T) {
 	t.Cleanup(func() { captureFactory = prev })
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	if err := m.Reconfigure([]NetworkInterface{{Name: "early", Device: "early"}}); err != nil {
 		t.Fatalf("Reconfigure early: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestManager_Reconfigure_AfterCloseReturnsErrClosed(t *testing.T) {
 	defer withStubFactory(t, nil)()
 
 	m := NewManager(t.Context())
-	m.OnPacket(func([]byte) {})
+	m.OnPacket(func([]byte, bool) {})
 	m.Close(t.Context())
 	if err := m.Reconfigure([]NetworkInterface{{Name: "a", Device: "a"}}); !errors.Is(err, ErrClosed) {
 		t.Errorf("Reconfigure after Close = %v, want ErrClosed", err)

@@ -183,7 +183,10 @@ describe('RadarRenderer HUD gates and zone guard', () => {
         EventRouter.onResponse(normalizeParams(bz.messages[0].parameters), vi.fn());
         const spawn = await loadFixture('players', 'spawn');
         for (const message of spawn.messages) {
-            EventRouter.onEvent(normalizeParams(message.parameters));
+            const p = normalizeParams(message.parameters);
+            EventRouter.onEvent(p);
+            // Give each spawned player a live position so they pass the hasPosition filter.
+            handlers.playersHandler.updatePlayerPosition(p[0], 10, 10);
         }
 
         renderer.renderStatsBox(ctx);
@@ -412,6 +415,8 @@ describe('RadarRenderer player list rendering for PiP', () => {
         handlers.playersHandler.handleNewPlayerEvent(2, normalizeParams({
             0: 2, 1: 'HostilePlayer', 8: '', 53: 255, 51: null, 40: [], 43: []
         }));
+        handlers.playersHandler.updatePlayerPosition(1, 10, 10);
+        handlers.playersHandler.updatePlayerPosition(2, 10, 10);
 
         // Only show hostile
         mockSettings({
@@ -445,6 +450,9 @@ describe('RadarRenderer player list rendering for PiP', () => {
         handlers.playersHandler.handleNewPlayerEvent(3, normalizeParams({
             0: 3, 1: 'HostilePlayer', 8: '', 53: 255, 51: null, 40: [], 43: []
         }));
+        handlers.playersHandler.updatePlayerPosition(1, 10, 10);
+        handlers.playersHandler.updatePlayerPosition(2, 10, 10);
+        handlers.playersHandler.updatePlayerPosition(3, 10, 10);
 
         // PiP mode: true -> exclude passive
         renderer.renderPlayerList(ctx, true);

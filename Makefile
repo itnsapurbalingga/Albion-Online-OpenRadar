@@ -18,6 +18,8 @@ GIT_TAG := $(shell git describe --tags --exact-match 2>/dev/null || true)
 GIT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 VERSION ?= $(if $(GIT_TAG),$(patsubst v%,%,$(GIT_TAG)),$(GIT_BRANCH)-$(GIT_COMMIT))
+# Sanitize version for filenames (branch names may contain '/')
+SAFE_VERSION := $(subst /,-,$(VERSION))
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 RELAY ?=
@@ -31,7 +33,16 @@ else
   $(error RELAY must be empty, 'on', or 'off'; got '$(RELAY)')
 endif
 
-LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME) -X main.RelayDefaultAddr=$(RELAY_ADDR)
+MITM ?= on
+ifeq ($(MITM),on)
+  MITM_DEFAULT := true
+else ifeq ($(MITM),off)
+  MITM_DEFAULT := false
+else
+  $(error MITM must be 'on' or 'off'; got '$(MITM)')
+endif
+
+LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME) -X main.RelayDefaultAddr=$(RELAY_ADDR) -X github.com/nospy/albion-openradar/internal/appcore.mitmDefaultEnabled=$(MITM_DEFAULT)
 
 DIST := dist
 
@@ -39,7 +50,7 @@ DIST := dist
         install-tools install-mobile-tools assets restore-assets refresh-assets \
         update-ao-data download-icons download-spells download-map \
         refresh-codes gen-codes \
-        build-linux build-windows readmes checksums all-in-one \
+        build-linux build-windows build-preload readmes checksums all-in-one \
         mobile-aar build-apk \
         release release-dry-run
 
@@ -192,11 +203,14 @@ ifeq ($(HOST_OS),linux)
 ifneq ($(ASSETS_READY),1)
 build-linux: frontend-assets
 endif
+ifeq ($(MITM),on)
+	$(MAKE) build-preload
+endif
 	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
 		go build -ldflags="$(LDFLAGS)" -o $(DIST)/OpenRadar-linux-amd64 ./cmd/radar
 else
 	docker build -f Dockerfile.linux -o $(DIST)/ \
-		--build-arg VERSION=$(VERSION) --build-arg BUILD_TIME=$(BUILD_TIME) --build-arg RELAY_ADDR=$(RELAY_ADDR) .
+		--build-arg VERSION=$(VERSION) --build-arg BUILD_TIME=$(BUILD_TIME) --build-arg RELAY_ADDR=$(RELAY_ADDR) --build-arg MITM_DEFAULT=$(MITM_DEFAULT) .
 endif
 
 build-windows: | $(DIST) ## Build Windows .exe
@@ -205,16 +219,25 @@ ifneq (,$(findstring mingw,$(HOST_OS))$(findstring msys,$(HOST_OS)))
 		go build -ldflags="$(LDFLAGS)" -o $(DIST)/OpenRadar-windows-amd64.exe ./cmd/radar
 else
 	docker build -f Dockerfile.windows -o $(DIST)/ \
-		--build-arg VERSION=$(VERSION) --build-arg BUILD_TIME=$(BUILD_TIME) --build-arg RELAY_ADDR=$(RELAY_ADDR) .
+		--build-arg VERSION=$(VERSION) --build-arg BUILD_TIME=$(BUILD_TIME) --build-arg RELAY_ADDR=$(RELAY_ADDR) --build-arg MITM_DEFAULT=$(MITM_DEFAULT) .
 endif
 
 readmes: | $(DIST) ## Generate platform-specific README files
 	npx tsx tools/generate-readmes.ts --output-dir=$(DIST) --version=$(VERSION)
 
 checksums: | $(DIST) ## Generate SHA256 checksums for dist/ contents
-	cd $(DIST) && sha256sum OpenRadar-linux-amd64 OpenRadar-windows-amd64.exe README-linux.txt README-windows.txt > checksums-sha256.txt
+	cd $(DIST) && \
+		files="OpenRadar-linux-amd64 OpenRadar-windows-amd64.exe"; \
+		if [ -f libmitm_preload.so ]; then files="$$files libmitm_preload.so"; fi; \
+		sha256sum $$files README-linux.txt README-windows.txt > checksums-sha256.txt
 
 MOBILECORE_PKG := github.com/nospy/albion-openradar/mobilecore
+
+build-preload: | $(DIST) ## Build libmitm_preload.so (LD_PRELOAD MITM interceptor, Linux)
+	CGO_ENABLED=1 go build -tags=mitm_preload -buildmode=c-shared -ldflags "-s -w" \
+		-o libmitm_preload.so ./cmd/mitm-wrapper/preload
+	cp -f libmitm_preload.so $(DIST)/libmitm_preload.so
+	@echo "Built libmitm_preload.so (repo root + dist/)"
 
 mobile-aar: | $(DIST) ## gomobile bind the Go core into android/app/libs/mobilecore.aar
 	trap '$(MAKE) restore-assets' EXIT; \
@@ -225,7 +248,7 @@ mobile-aar: | $(DIST) ## gomobile bind the Go core into android/app/libs/mobilec
 	{ [ -n "$${ANDROID_HOME:-}" ] || [ -n "$${ANDROID_SDK_ROOT:-}" ]; } || { \
 		echo "Set ANDROID_HOME (Android SDK dir containing platforms;android-35 + an NDK)"; exit 1; }; \
 	gomobile bind -target=android/arm64,android/arm,android/amd64 -androidapi 26 \
-		-ldflags "-s -w -X $(MOBILECORE_PKG).Version=$(VERSION) -X $(MOBILECORE_PKG).BuildTime=$(BUILD_TIME) -X $(MOBILECORE_PKG).RelayDefaultAddr=$(RELAY_ADDR)" \
+		-ldflags "-s -w -X $(MOBILECORE_PKG).Version=$(VERSION) -X $(MOBILECORE_PKG).BuildTime=$(BUILD_TIME) -X $(MOBILECORE_PKG).RelayDefaultAddr=$(RELAY_ADDR) -X github.com/nospy/albion-openradar/internal/appcore.mitmDefaultEnabled=$(MITM_DEFAULT)" \
 		-o android/app/libs/mobilecore.aar ./mobilecore
 	@echo ""
 	@echo "AAR built: android/app/libs/mobilecore.aar"
@@ -233,14 +256,14 @@ mobile-aar: | $(DIST) ## gomobile bind the Go core into android/app/libs/mobilec
 build-apk: mobile-aar | $(DIST) ## Build installable APK into dist/ (RELEASE=1 for release build)
 ifeq ($(RELEASE),1)
 	cd android && ./gradlew assembleRelease -Popenradar.versionName=$(VERSION)
-	cp android/app/build/outputs/apk/release/app-release.apk $(DIST)/OpenRadar-android-$(VERSION).apk
+	cp android/app/build/outputs/apk/release/app-release.apk $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 else
 	cd android && ./gradlew assembleDebug -Popenradar.versionName=$(VERSION)
-	cp android/app/build/outputs/apk/debug/app-debug.apk $(DIST)/OpenRadar-android-$(VERSION).apk
+	cp android/app/build/outputs/apk/debug/app-debug.apk $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 endif
 	@echo ""
-	@echo "APK built: $(DIST)/OpenRadar-android-$(VERSION).apk"
-	@ls -lh $(DIST)/OpenRadar-android-$(VERSION).apk
+	@echo "APK built: $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk"
+	@ls -lh $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 
 all-in-one: ## Full release artifacts (both binaries + READMEs + checksums)
 	trap '$(MAKE) restore-assets' EXIT; \

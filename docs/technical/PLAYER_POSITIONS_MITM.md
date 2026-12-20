@@ -1,8 +1,11 @@
-# Player positions and the MITM constraint
+# Player positions and the MITM proxy
 
-Why OpenRadar cannot place other players' live positions on the radar without a Photon MITM proxy.
+OpenRadar ships a Photon MITM proxy (`internal/mitm`) that can decrypt other
+players' live positions. It is disabled by default and must be opted into with
+`--mitm --mitm-server <game-server>` (desktop) or the equivalent config in the
+mobile shell. In passive mode the constraint below still applies.
 
-*Last verified against code: 2026-08-14.*
+*Last verified against code: 2026-12-20.*
 
 ## Problem
 
@@ -72,20 +75,45 @@ const decrypted = coordBytes.map((b, i) => b ^ headerBytes[i]);
 
 Events arriving on the KeySync code from passive listening usually carry other unrelated content (journals and the like). The KeySync flavour is AES-wrapped and never appears decrypted on the wire. Confirmed in the radar's own pcap corpus.
 
+## MITM implementation
+
+OpenRadar now ships the MITM proxy at `internal/mitm`. It performs two
+independent Oakley 768-bit Diffie-Hellman exchanges (client<->proxy and
+proxy<->server), derives AES-256-CBC keys via SHA256 of the shared secrets,
+decrypts the KeySync event (code 602) to extract the 8-byte XorCode, and
+unlocks XOR-encrypted positions in events 3 (Move) and 29 (NewCharacter).
+Decrypted events flow through the same WebSocket pipeline as passive events.
+
+Enable it with:
+
+```bash
+radar --mitm --mitm-server <game-server-udp-addr>
+```
+
+The proxy listens on `--mitm-listen` (default `0.0.0.0:5056`) and must be
+routed between the Albion client and the game server. Because this modifies
+the game's network path, it increases detection risk and changes the threat
+model — use it only in controlled environments. Passive mode (`--mitm` off)
+remains the default and the recommended path for PvE play.
+
+The XorCode is read from the KeySync event at runtime rather than hardcoded;
+the code has moved with every upstream enum insertion (currently 602), so
+`web/scripts/utils/EventCodes.js` remains the source of truth.
+
 ## Decision
 
-OpenRadar follows the AlbionRadar model: detect spawns and identity, do not attempt position decryption. The reasons are explicit:
+OpenRadar offers both a passive capture path (the default, no MITM) and an
+opt-in MITM proxy (`internal/mitm`) for live player positions. The passive
+path follows the AlbionRadar model: detect spawns and identity without
+modifying traffic. The MITM path is available for PvP and full-player-
+tracking use cases where running a proxy is acceptable.
 
-1. A Photon MITM proxy needs three to four weeks of focused work (DH interception, AES decryption, XOR plumbing, replay safety).
-2. Modifying the game's network path increases detection risk and changes the threat model.
-3. The radar's primary use cases are PvE: mobs, harvestables, dungeons, equipment metadata. None of these need MITM.
-
-| Feature | DEATHEYE | OpenRadar |
-|---|---|---|
-| Player spawn / identity | yes | yes |
-| Player live position | yes (MITM) | no |
-| Equipment ids | yes | yes |
-| Item power lookup | yes (XML) | yes (`itemsDatabase`) |
+| Feature | DEATHEYE | OpenRadar passive | OpenRadar MITM |
+|---|---|---|---|
+| Player spawn / identity | yes | yes | yes |
+| Player live position | yes | no (XOR-encrypted) | yes (decrypted via MITM) |
+| Equipment ids | yes | yes | yes |
+| Item power lookup | yes (XML) | yes (`itemsDatabase`) | yes (`itemsDatabase`) |
 
 For the equipment side of the story, see `DEATHEYE_ANALYSIS.md`.
 

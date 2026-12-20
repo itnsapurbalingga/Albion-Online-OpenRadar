@@ -33,6 +33,7 @@ const TABLE = [
     ['settingFactionPlayers', 'settingPlayersFaction', 'fix'],
     ['settingDangerousPlayers', 'settingPlayersHostile', 'fix'],
     ['settingMaxPlayersDisplay', 'settingPlayersMaxDisplayed', 'rename'],
+    [null, 'settingPlayersNearbyRadius', 'new'],
     ['settingFlash', 'settingAlertFlash', 'rename'],
     ['settingFlashDangerousPlayer', 'settingAlertBorder', 'rename'],
     ['settingSound', 'settingAlertSound', 'rename'],
@@ -251,6 +252,7 @@ describe('SettingsRegistry', () => {
             settingRadarClusterMinSize: [2, 10, 1],
             settingEnemiesMinHealth: [100, 1000000, 100],
             settingPlayersMaxDisplayed: [1, 100, 1],
+            settingPlayersNearbyRadius: [10, 2000, 10],
             settingAlertSoundVolume: [0, 1, 0.05],
             settingAlertSoundCooldown: [0, 3000, 100],
         };

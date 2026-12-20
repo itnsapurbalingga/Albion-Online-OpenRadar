@@ -76,7 +76,7 @@ func TestCoreStartStatusAndPacketShims(t *testing.T) {
 
 	// Packet shims used by the native tunnel callback: a garbage payload is
 	// counted as a parse error; a raw packet is accepted (recording off).
-	core.HandlePacket([]byte{0xff, 0xff, 0xff})
+	core.HandlePacketWithDirection([]byte{0xff, 0xff, 0xff}, false)
 	if !strings.Contains(core.Status(), `"packetsErrors":`) || strings.Contains(core.Status(), `"packetsErrors":0}`) {
 		t.Fatalf("garbage payload not counted as parse error -> %s", core.Status())
 	}
