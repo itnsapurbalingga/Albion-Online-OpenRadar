@@ -21,6 +21,59 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
+func TestAppCoreMITMBuildDefaultAndPersistence(t *testing.T) {
+	orig := mitmDefaultEnabled
+	mitmDefaultEnabled = "true"
+	t.Cleanup(func() { mitmDefaultEnabled = orig })
+
+	newApp := func(t *testing.T, dir string, port int) *App {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		mgr := capture.NewManager(ctx)
+		app, err := New(ctx, Config{
+			AppDir:   dir,
+			Port:     port,
+			BindAddr: fmt.Sprintf("127.0.0.1:%d", port),
+			Version:  "test",
+		}, mgr, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := app.StartBackground(); err != nil {
+			t.Fatalf("StartBackground: %v", err)
+		}
+		t.Cleanup(func() {
+			cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer ccancel()
+			app.Shutdown(cctx)
+		})
+		return app
+	}
+
+	dir := t.TempDir()
+	// Build default ON -> toggle reports ON even with no in-path/server.
+	app1 := newApp(t, dir, freePort(t))
+	if !app1.MITMEnabled() {
+		t.Fatalf("build default ON: MITMEnabled() = false, want true")
+	}
+
+	// Persisted disable survives a restart even in a default-ON build.
+	app1.SetMITMEnabled(false)
+	shutdownApp(t, app1)
+	app2 := newApp(t, dir, freePort(t))
+	if app2.MITMEnabled() {
+		t.Fatalf("persisted false: MITMEnabled() = true, want false")
+	}
+}
+
+func shutdownApp(t *testing.T, app *App) {
+	t.Helper()
+	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer ccancel()
+	app.Shutdown(cctx)
+}
+
 func TestAppCoreServesHTTPAndCountsPackets(t *testing.T) {
 	dir := t.TempDir()
 	port := freePort(t)

@@ -36,6 +36,48 @@ func TestConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestConfigMITMTriState(t *testing.T) {
+	dir := t.TempDir()
+
+	// Omitted key -> nil (uses build default).
+	if err := WriteConfig(dir, Config{}); err != nil {
+		t.Fatalf("WriteConfig: %v", err)
+	}
+	got, err := ReadConfig(dir)
+	if err != nil {
+		t.Fatalf("ReadConfig: %v", err)
+	}
+	if got.MITMEnabled != nil {
+		t.Fatalf("omitted MITMEnabled = %v, want nil", got.MITMEnabled)
+	}
+
+	// Explicit true.
+	enabled := true
+	if err := WriteConfig(dir, Config{MITMEnabled: &enabled}); err != nil {
+		t.Fatalf("WriteConfig(true): %v", err)
+	}
+	got, err = ReadConfig(dir)
+	if err != nil {
+		t.Fatalf("ReadConfig(true): %v", err)
+	}
+	if got.MITMEnabled == nil || !*got.MITMEnabled {
+		t.Fatalf("MITMEnabled = %v, want true", got.MITMEnabled)
+	}
+
+	// Explicit false (distinct from omitted).
+	disabled := false
+	if err := WriteConfig(dir, Config{MITMEnabled: &disabled}); err != nil {
+		t.Fatalf("WriteConfig(false): %v", err)
+	}
+	got, err = ReadConfig(dir)
+	if err != nil {
+		t.Fatalf("ReadConfig(false): %v", err)
+	}
+	if got.MITMEnabled == nil || *got.MITMEnabled {
+		t.Fatalf("MITMEnabled = %v, want non-nil false", got.MITMEnabled)
+	}
+}
+
 func TestReadConfigMissing(t *testing.T) {
 	dir := t.TempDir()
 	cfg, err := ReadConfig(dir)

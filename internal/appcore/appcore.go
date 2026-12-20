@@ -14,12 +14,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	assets "github.com/nospy/albion-openradar"
 	"github.com/nospy/albion-openradar/internal/capture"
 	"github.com/nospy/albion-openradar/internal/logger"
+	"github.com/nospy/albion-openradar/internal/mitm"
 	"github.com/nospy/albion-openradar/internal/photon"
 	"github.com/nospy/albion-openradar/internal/server"
 )
@@ -54,6 +56,42 @@ type Config struct {
 	// MobilePCAPAddr, when non-empty (e.g. ":5057"), starts the
 	// PCAP-over-TCP receiver for PCAPdroid-style feeds.
 	MobilePCAPAddr string
+	// MITMEnable, when true, activates the Photon MITM proxy for live
+	// player-position decryption. The proxy listens on MITMListenAddr and
+	// forwards to MITMServerAddr. Disabled by default.
+	MITMEnable bool
+	// MITMListenAddr is the UDP address the MITM proxy binds to.
+	MITMListenAddr string
+	// MITMServerAddr is the real Albion game server UDP address.
+	MITMServerAddr string
+	// MITMLocalAddr is the local bind address for the proxy's upstream
+	// connection to the game server.
+	MITMLocalAddr string
+	// MITMInPath routes captured packets through the MITM proxy (in-path
+	// interception). When false the proxy, if any, stays idle and the normal
+	// passive parser remains the event source, so an enabled toggle never
+	// duplicates or hijacks passive capture. Defaults to false.
+	MITMInPath bool
+}
+
+// mitmDefaultEnabled is injected at build time via
+// -X .../internal/appcore.mitmDefaultEnabled=true|false. Source builds and
+// `go test` default to OFF; `make MITM=on` builds pass "true".
+var mitmDefaultEnabled = "false"
+
+// defaultMITMEnabled reports the build-time MITM default. "true"/"1"
+// (case-insensitive) enable it; anything else disables it.
+func defaultMITMEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(mitmDefaultEnabled)) {
+	case "true", "1":
+		return true
+	}
+	return false
+}
+
+// MITMDHPrimeHex returns the Oakley 768-bit DH prime as a hex string.
+func (cfg Config) MITMDHPrimeHex() string {
+	return "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6D25A00D5683D342F7029B2ECFE4875657E7D25E3AD46E7DEC2AC802F6F2D81D9C7AC34A0169E95E4B5B9C5BD1C864CE4D59C57E8FB4D6CED38AEBEC1905AA961EF324CD6E5BF11C0A50EB8D0C6C3E5997A8DD0C6B97EF0D0F0B887082A9C7E6C8C3E1F2B7D5F4F0C1E91E72C2AF34A0C4E3C7E2E3C4A8C2E"
 }
 
 // App is the headless radar core: packets in, Photon events out to the
@@ -70,6 +108,11 @@ type App struct {
 	captureManager *capture.Manager
 	recorder       *aggregateRecorder
 	photonParser   *photon.PhotonParser
+	mitmProxy      *mitm.Proxy
+	mitmMu         sync.Mutex
+	mitmEnabled    bool
+	mitmInPath     bool
+	mitmStarted    bool
 
 	packetsProcessed atomic.Uint64
 	packetsErrors    atomic.Uint64
@@ -144,8 +187,137 @@ func New(parentCtx context.Context, cfg Config, manager *capture.Manager, allIfa
 	app.photonParser.OnEncrypted = app.onPhotonEncrypted
 	app.photonParser.OnParseError = app.onPhotonParseError
 
+	// Resolve the MITM toggle: explicit CLI enable wins, else a persisted
+	// network.json value, else the build-time default (source builds OFF,
+	// `make MITM=on` builds ON). Interception is only active when in-path
+	// (MITMInPath) and a game server address is configured; otherwise the app
+	// stays passively functional so a default-ON build never hijacks or
+	// duplicates the passive capture path.
+	persisted, perr := capture.ReadConfig(cfg.AppDir)
+	if perr != nil {
+		logger.PrintWarn("MITM", "could not read network.json for MITM default: %v", perr)
+	}
+	mitmEnabled := defaultMITMEnabled()
+	if cfg.MITMEnable {
+		mitmEnabled = true
+	} else if persisted.MITMEnabled != nil {
+		mitmEnabled = *persisted.MITMEnabled
+	}
+	app.mitmEnabled = mitmEnabled
+	app.mitmInPath = cfg.MITMInPath
+
+	if mitmEnabled && cfg.MITMInPath && cfg.MITMServerAddr != "" {
+		proxyCfg := mitm.Config{
+			Enabled:     true,
+			ListenAddr:  cfg.MITMListenAddr,
+			ServerAddr:  cfg.MITMServerAddr,
+			LocalAddr:   cfg.MITMLocalAddr,
+			DHPPrimeHex: cfg.MITMDHPrimeHex(),
+			DHGenerator: 22,
+		}
+		proxy, err := mitm.NewProxy(
+			proxyCfg,
+			app.onPhotonEvent, // decrypted events go to the same pipeline
+			app.onPhotonEncrypted,
+			app.onPhotonError,
+		)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("failed to create MITM proxy: %w", err)
+		}
+		app.mitmProxy = proxy
+		logger.PrintInfo("MITM", "Photon MITM proxy initialized (in-path, listen=%s, server=%s)",
+			cfg.MITMListenAddr, cfg.MITMServerAddr)
+	} else if mitmEnabled {
+		if cfg.MITMServerAddr == "" {
+			logger.PrintWarn("MITM", "MITM enabled but no --mitm-server set; running passive (no interception)")
+		} else {
+			logger.PrintInfo("MITM", "MITM enabled (toggle ON); passive capture active, in-path interception not enabled (use --mitm-inpath)")
+		}
+	}
+
 	manager.OnPacket(app.HandlePacket)
 	return app, nil
+}
+
+// MITMEnabled reports the resolved MITM toggle (build default / persisted /
+// CLI). It reflects intent; interception additionally requires in-path mode
+// and a configured server address.
+func (app *App) MITMEnabled() bool {
+	app.mitmMu.Lock()
+	defer app.mitmMu.Unlock()
+	return app.mitmEnabled
+}
+
+// SetMITMEnabled updates the toggle, persists it to network.json (tri-state),
+// and starts/stops the in-path proxy accordingly.
+func (app *App) SetMITMEnabled(v bool) {
+	app.mitmMu.Lock()
+	app.mitmEnabled = v
+	app.mitmMu.Unlock()
+	if err := capture.MutateConfig(app.cfg.AppDir, func(c *capture.Config) {
+		c.MITMEnabled = &v
+	}); err != nil {
+		logger.PrintWarn("MITM", "could not persist MITM enabled=%v: %v", v, err)
+	}
+	if v {
+		app.startMITMInPath()
+	} else {
+		app.stopMITMProxy()
+	}
+}
+
+func (app *App) startMITMInPath() {
+	app.mitmMu.Lock()
+	defer app.mitmMu.Unlock()
+	if !app.mitmInPath {
+		logger.PrintInfo("MITM", "MITM enabled but in-path interception not enabled; passive capture active")
+		return
+	}
+	if app.mitmProxy != nil {
+		if !app.mitmStarted {
+			if err := app.mitmProxy.Start(); err != nil {
+				logger.PrintError("MITM", "failed to start MITM proxy: %v", err)
+				return
+			}
+			app.mitmStarted = true
+		}
+		return
+	}
+	if app.cfg.MITMServerAddr == "" {
+		logger.PrintWarn("MITM", "MITM in-path enabled but no --mitm-server; passive (no interception)")
+		return
+	}
+	proxy, err := mitm.NewProxy(mitm.Config{
+		Enabled:     true,
+		ListenAddr:  app.cfg.MITMListenAddr,
+		ServerAddr:  app.cfg.MITMServerAddr,
+		LocalAddr:   app.cfg.MITMLocalAddr,
+		DHPPrimeHex: app.cfg.MITMDHPrimeHex(),
+		DHGenerator: 22,
+	}, app.onPhotonEvent, app.onPhotonEncrypted, app.onPhotonError)
+	if err != nil {
+		logger.PrintError("MITM", "failed to create MITM proxy: %v", err)
+		return
+	}
+	if err := proxy.Start(); err != nil {
+		logger.PrintError("MITM", "failed to start MITM proxy: %v", err)
+		return
+	}
+	app.mitmProxy = proxy
+	app.mitmStarted = true
+}
+
+func (app *App) stopMITMProxy() {
+	app.mitmMu.Lock()
+	defer app.mitmMu.Unlock()
+	if app.mitmProxy != nil {
+		if err := app.mitmProxy.Stop(); err != nil {
+			logger.PrintError("MITM", "failed to stop MITM proxy: %v", err)
+		}
+		app.mitmProxy = nil
+	}
+	app.mitmStarted = false
 }
 
 func (app *App) createHTTPServer(allIfaces []capture.NetworkInterface, wsHandler *server.WebSocketHandler, log *logger.Logger) (*server.HTTPServer, error) {
@@ -230,6 +402,22 @@ func (app *App) StartBackground() error {
 		}
 	}
 
+	// Start the Photon MITM proxy when enabled. It binds to its own UDP
+	// socket and feeds decrypted events into onPhotonEvent. Guarded so a
+	// runtime toggle never double-starts it.
+	if app.mitmProxy != nil {
+		app.mitmMu.Lock()
+		if !app.mitmStarted {
+			if err := app.mitmProxy.Start(); err != nil {
+				logger.PrintError("MITM", "Failed to start MITM proxy: %v", err)
+			} else {
+				app.mitmStarted = true
+				logger.PrintSuccess("MITM", "Photon MITM proxy started")
+			}
+		}
+		app.mitmMu.Unlock()
+	}
+
 	app.logger.PrintSessionInfo()
 	logger.PrintInfo("APP", "Starting servers...")
 	app.wg.Go(func() {
@@ -255,6 +443,18 @@ func (app *App) Shutdown(shutdownCtx context.Context) {
 
 	app.cancel()
 	app.captureManager.Close(shutdownCtx)
+
+	// Stop the MITM proxy if running.
+	if app.mitmProxy != nil {
+		if err := app.mitmProxy.Stop(); err != nil {
+			logger.PrintError("MITM", "Failed to stop MITM proxy: %v", err)
+		}
+		app.mitmMu.Lock()
+		app.mitmProxy = nil
+		app.mitmStarted = false
+		app.mitmMu.Unlock()
+	}
+
 	app.logger.Stop()
 
 	if err := app.httpServer.Shutdown(shutdownCtx); err != nil {
@@ -289,8 +489,17 @@ func (app *App) IsRecording() bool { return app.recorder.IsRecording() }
 // --- packet pipeline (identical semantics to the original desktop App) ---
 
 // HandlePacket feeds one UDP payload (already filtered to Albion traffic by
-// the source) into the Photon parser.
+// the source) into the Photon parser. When the MITM proxy is enabled, the
+// payload is instead handed to the MITM proxy for interception, DH key
+// exchange, AES decryption, and player-position XOR decryption.
 func (app *App) HandlePacket(payload []byte) {
+	if app.mitmProxy != nil && app.mitmProxy.IsEnabled() {
+		// In MITM mode, the proxy owns the UDP socket and feeds events
+		// directly via onPhotonEvent. This path is kept for compatibility
+		// with PCAP-over-TCP feeds that arrive through the capture manager.
+		app.mitmProxy.IngestPacket(payload)
+		return
+	}
 	if app.photonParser.ReceivePacket(payload) {
 		app.packetsProcessed.Add(1)
 	}
@@ -329,4 +538,8 @@ func (app *App) onPhotonEncrypted() {
 	if n%100 == 1 {
 		logger.PrintWarn("PKT", "Encrypted traffic seen (%d so far, ignored)", n)
 	}
+}
+
+func (app *App) onPhotonError(err error) {
+	logger.PrintWarn("MITM", "MITM proxy error: %v", err)
 }

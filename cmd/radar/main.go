@@ -22,15 +22,15 @@ import (
 // Version info (injected at build time via ldflags)
 // Default values are used when running with 'go run' without ldflags
 var (
-	Version         = "dev"
-	BuildTime       = "unknown"
+	Version          = "dev"
+	BuildTime        = "unknown"
 	RelayDefaultAddr = ":5057"
 )
 
 const (
-	serverPort       = 5001
-	shutdownTimeout  = 10 * time.Second
-	pcapCaptureDir   = "./logs/captures"
+	serverPort      = 5001
+	shutdownTimeout = 10 * time.Second
+	pcapCaptureDir  = "./logs/captures"
 )
 
 func main() {
@@ -84,6 +84,11 @@ func runApp(cfg Config) bool {
 		ServerLogsEnabled: cfgPersisted.Logging.ServerLogsEnabled,
 		CaptureDir:        pcapCaptureDir,
 		MobilePCAPAddr:    cfg.mobilePCAPAddr,
+		MITMEnable:        cfg.mitmEnable,
+		MITMListenAddr:    cfg.mitmListenAddr,
+		MITMServerAddr:    cfg.mitmServerAddr,
+		MITMLocalAddr:     cfg.mitmLocalAddr,
+		MITMInPath:        cfg.mitmInPath,
 	}, manager, allIfaces)
 	if err != nil {
 		manager.Close(context.Background())
@@ -92,6 +97,11 @@ func runApp(cfg Config) bool {
 
 	if err := manager.Reconfigure(target); err != nil {
 		logger.PrintWarn("NET", "Some interfaces failed to open: %v", err)
+	}
+
+	if cfg.mitmInPath && cfg.mitmServerAddr == "" {
+		logger.PrintWarn("MITM", "--mitm-inpath requires --mitm-server <addr>; in-path interception disabled for this run")
+		cfg.mitmInPath = false
 	}
 
 	if cfgPersisted.Logging.PcapRecording {
@@ -163,6 +173,11 @@ type Config struct {
 	showVersion    bool
 	ipAddr         string
 	mobilePCAPAddr string
+	mitmEnable     bool
+	mitmListenAddr string
+	mitmServerAddr string
+	mitmLocalAddr  string
+	mitmInPath     bool
 }
 
 func parseFlags() Config {
@@ -171,6 +186,11 @@ func parseFlags() Config {
 	flag.BoolVar(&cfg.showVersion, "version", false, "Show version information")
 	flag.StringVar(&cfg.ipAddr, "ip", "", "Capture on the interface holding this IP, this run only (network.json is not written)")
 	flag.StringVar(&cfg.mobilePCAPAddr, "mobile-pcap", RelayDefaultAddr, "Accept PCAP-over-TCP feeds from Android (empty disables; default :5057)")
+	flag.BoolVar(&cfg.mitmEnable, "mitm", false, "Enable Photon MITM proxy for live player-position decryption (requires MITM server address)")
+	flag.StringVar(&cfg.mitmListenAddr, "mitm-listen", "0.0.0.0:5056", "MITM proxy listen address (default 0.0.0.0:5056)")
+	flag.StringVar(&cfg.mitmServerAddr, "mitm-server", "", "Real Albion game server UDP address for MITM forwarding (required when --mitm is set)")
+	flag.StringVar(&cfg.mitmLocalAddr, "mitm-local", "0.0.0.0:0", "MITM proxy local bind address for upstream connection")
+	flag.BoolVar(&cfg.mitmInPath, "mitm-inpath", false, "Route captured packets through the MITM proxy (in-path interception; requires the packet path to actually go through the proxy)")
 	flag.Parse()
 	return cfg
 }

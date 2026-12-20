@@ -31,6 +31,10 @@ type LoggingConfig struct {
 type Config struct {
 	CaptureInterfaces []PersistedInterface `json:"captureInterfaces"`
 	Logging           LoggingConfig        `json:"logging"`
+	// MITMEnabled is the tri-state MITM toggle. nil means "use the build
+	// default"; an explicit true/false is a user choice that overrides the
+	// build default across restarts.
+	MITMEnabled *bool `json:"mitmEnabled,omitempty"`
 }
 
 func ReadConfig(appDir string) (Config, error) {
