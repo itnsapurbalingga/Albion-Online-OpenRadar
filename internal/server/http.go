@@ -41,6 +41,9 @@ type HTTPServer struct {
 	settingsAPI *SettingsAPI
 	alertAPI    *AlertAPI
 	applyMu     sync.Mutex
+	// serverMu guards s.server, which is written by Start() on a background
+	// goroutine and read by Shutdown() (possibly concurrently during teardown).
+	serverMu sync.Mutex
 }
 
 // buildID fingerprints the embedded assets. It is empty for an unversioned build,
@@ -414,6 +417,7 @@ func (s *HTTPServer) Start() error {
 	if addr == "" {
 		addr = fmt.Sprintf(":%d", s.port)
 	}
+	s.serverMu.Lock()
 	s.server = &http.Server{
 		Addr:              addr,
 		Handler:           s.mux,
@@ -422,6 +426,7 @@ func (s *HTTPServer) Start() error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	s.serverMu.Unlock()
 	return s.server.ListenAndServe()
 }
 
@@ -432,8 +437,12 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		s.wsHandler.CloseAllClients()
 	}
 
-	if s.server != nil {
-		return s.server.Shutdown(ctx)
+	s.serverMu.Lock()
+	server := s.server
+	s.serverMu.Unlock()
+
+	if server != nil {
+		return server.Shutdown(ctx)
 	}
 	return nil
 }

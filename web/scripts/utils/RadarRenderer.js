@@ -472,8 +472,8 @@ export class RadarRenderer {
                 ctx.roundRect(x, y, cardWidth, cardHeight, radius);
                 ctx.fill();
 
-                // Player name color by faction city
-                let nameColor = '#fff';
+                // Player name color by faction city (always set below)
+                let nameColor;
                 if (player.isFactionPlayer?.()) {
                     nameColor = FACTION_NAME_COLORS[player.faction] ?? '#fff';
                 } else if (player.isHostile?.()) {

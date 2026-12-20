@@ -35,7 +35,7 @@ describe('PlayersDrawing', () => {
         drawing.getCanvasCenter = () => ({x: 400, y: 300});
         drawing.getMarkerSize = (s) => s;
         drawing.getScaledSize = (s) => s;
-        drawing.getScaledFontSize = (a, b) => a;
+        drawing.getScaledFontSize = (a, _b) => a;
         drawing.fontFamily = 'monospace';
         drawing.textColor = '#fff';
     });
