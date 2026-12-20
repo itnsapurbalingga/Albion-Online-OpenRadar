@@ -18,6 +18,8 @@ GIT_TAG := $(shell git describe --tags --exact-match 2>/dev/null || true)
 GIT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 VERSION ?= $(if $(GIT_TAG),$(patsubst v%,%,$(GIT_TAG)),$(GIT_BRANCH)-$(GIT_COMMIT))
+# Sanitize version for filenames (branch names may contain '/')
+SAFE_VERSION := $(subst /,-,$(VERSION))
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 RELAY ?=
@@ -254,14 +256,14 @@ mobile-aar: | $(DIST) ## gomobile bind the Go core into android/app/libs/mobilec
 build-apk: mobile-aar | $(DIST) ## Build installable APK into dist/ (RELEASE=1 for release build)
 ifeq ($(RELEASE),1)
 	cd android && ./gradlew assembleRelease -Popenradar.versionName=$(VERSION)
-	cp android/app/build/outputs/apk/release/app-release.apk $(DIST)/OpenRadar-android-$(VERSION).apk
+	cp android/app/build/outputs/apk/release/app-release.apk $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 else
 	cd android && ./gradlew assembleDebug -Popenradar.versionName=$(VERSION)
-	cp android/app/build/outputs/apk/debug/app-debug.apk $(DIST)/OpenRadar-android-$(VERSION).apk
+	cp android/app/build/outputs/apk/debug/app-debug.apk $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 endif
 	@echo ""
-	@echo "APK built: $(DIST)/OpenRadar-android-$(VERSION).apk"
-	@ls -lh $(DIST)/OpenRadar-android-$(VERSION).apk
+	@echo "APK built: $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk"
+	@ls -lh $(DIST)/OpenRadar-android-$(SAFE_VERSION).apk
 
 all-in-one: ## Full release artifacts (both binaries + READMEs + checksums)
 	trap '$(MAKE) restore-assets' EXIT; \
