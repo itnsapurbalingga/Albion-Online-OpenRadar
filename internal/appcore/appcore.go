@@ -488,16 +488,23 @@ func (app *App) IsRecording() bool { return app.recorder.IsRecording() }
 
 // --- packet pipeline (identical semantics to the original desktop App) ---
 
-// HandlePacket feeds one UDP payload (already filtered to Albion traffic by
-// the source) into the Photon parser. When the MITM proxy is enabled, the
-// payload is instead handed to the MITM proxy for interception, DH key
-// exchange, AES decryption, and player-position XOR decryption.
+// HandlePacket feeds one UDP payload into the Photon parser.
+//
+// When the MITM proxy is running in-path (--mitm-inpath), the game client's
+// traffic is routed to the proxy's own UDP socket and the proxy owns
+// interception/relay. Feeding captured copies here would double-forward
+// upstream traffic and duplicate events, so captured packets stay on the
+// passive parser instead. Without in-path (the default, including default-ON
+// builds started without --mitm-inpath) this remains the normal passive path
+// and an enabled toggle never hijacks it.
 func (app *App) HandlePacket(payload []byte) {
-	if app.mitmProxy != nil && app.mitmProxy.IsEnabled() {
-		// In MITM mode, the proxy owns the UDP socket and feeds events
-		// directly via onPhotonEvent. This path is kept for compatibility
-		// with PCAP-over-TCP feeds that arrive through the capture manager.
-		app.mitmProxy.IngestPacket(payload)
+	if app.mitmProxy != nil && app.mitmInPath {
+		// The proxy owns the in-path socket; do not ingest captured copies
+		// into it (that would forward them a second time). Keep the passive
+		// parser for counters/errors on the wire copy.
+		if app.photonParser.ReceivePacket(payload) {
+			app.packetsProcessed.Add(1)
+		}
 		return
 	}
 	if app.photonParser.ReceivePacket(payload) {

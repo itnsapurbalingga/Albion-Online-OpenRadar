@@ -57,6 +57,13 @@ func TestAppCoreMITMBuildDefaultAndPersistence(t *testing.T) {
 	if !app1.MITMEnabled() {
 		t.Fatalf("build default ON: MITMEnabled() = false, want true")
 	}
+	// Guard: default ON without --mitm-inpath must stay on the passive
+	// parser, not route captured traffic into the (unstarted/unintercepting)
+	// proxy. Garbage must surface as a parse error, not be swallowed.
+	app1.HandlePacket([]byte{0xff, 0xff, 0xff})
+	if app1.PacketsErrors() == 0 {
+		t.Fatal("default ON without in-path: passive parser not used (packets swallowed by MITM path)")
+	}
 
 	// Persisted disable survives a restart even in a default-ON build.
 	app1.SetMITMEnabled(false)
