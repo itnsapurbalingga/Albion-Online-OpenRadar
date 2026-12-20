@@ -391,6 +391,9 @@ export class RadarRenderer {
     renderPlayerList(ctx, pipMode = false) {
         if (!this.handlers.playersHandler) return;
 
+        // Respect the detection setting so callers can render directly.
+        if (!settingsSync.getBool('settingPlayersDetect')) return;
+
         const playersByType = this.handlers.playersHandler.getPlayersByType();
         const allPlayers = pipMode
             ? [...playersByType.hostile, ...playersByType.faction]   // PiP: threat only, no passive

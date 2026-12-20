@@ -217,7 +217,7 @@ func printServerURLs(app *appcore.App) {
 	for _, ip := range capture.LANAddresses() {
 		logger.PrintSuccess("WS", "WebSocket: ws://%s:%d/ws  (LAN)", ip, serverPort)
 	}
-	logger.PrintInfo("PKT", "Listening for Albion packets on UDP port 5056...")
+	logger.PrintInfo("PKT", "Listening for Albion packets on UDP ports 5055,5056...")
 	for _, s := range app.CaptureManager().State().Active {
 		logger.PrintInfo("NET", "Capturing on %s [%s]", s.Description, s.Address)
 	}

@@ -58,9 +58,10 @@ func TestAppCoreMITMBuildDefaultAndPersistence(t *testing.T) {
 		t.Fatalf("build default ON: MITMEnabled() = false, want true")
 	}
 	// Guard: default ON without --mitm-inpath must stay on the passive
-	// parser, not route captured traffic into the (unstarted/unintercepting)
-	// proxy. Garbage must surface as a parse error, not be swallowed.
-	app1.HandlePacket([]byte{0xff, 0xff, 0xff})
+	// parser for counters/events. The passive MITM proxy may also decrypt and
+	// emit positions, but it never swallows packets or forwards them, so
+	// garbage must still surface as a parse error.
+	app1.HandlePacket([]byte{0xff, 0xff, 0xff}, false)
 	if app1.PacketsErrors() == 0 {
 		t.Fatal("default ON without in-path: passive parser not used (packets swallowed by MITM path)")
 	}
@@ -71,6 +72,46 @@ func TestAppCoreMITMBuildDefaultAndPersistence(t *testing.T) {
 	app2 := newApp(t, dir, freePort(t))
 	if app2.MITMEnabled() {
 		t.Fatalf("persisted false: MITMEnabled() = true, want false")
+	}
+}
+
+func TestAppCorePassiveProxyExistsWithoutInPath(t *testing.T) {
+	orig := mitmDefaultEnabled
+	mitmDefaultEnabled = "true"
+	t.Cleanup(func() { mitmDefaultEnabled = orig })
+
+	dir := t.TempDir()
+	port := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	mgr := capture.NewManager(ctx)
+	app, err := New(ctx, Config{
+		AppDir:   dir,
+		Port:     port,
+		BindAddr: fmt.Sprintf("127.0.0.1:%d", port),
+		Version:  "test",
+	}, mgr, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := app.StartBackground(); err != nil {
+		t.Fatalf("StartBackground: %v", err)
+	}
+	t.Cleanup(func() { shutdownApp(t, app) })
+
+	// Default ON without in-path/server: a passive proxy must exist (so the
+	// capture pipeline can decrypt positions) but must not bind a socket.
+	if app.mitmProxy == nil {
+		t.Fatal("default ON passive build: MITM proxy not created")
+	}
+	if app.mitmStarted {
+		t.Fatal("passive proxy started a socket; want passive-only")
+	}
+
+	// Toggling off must stop/drop the passive proxy.
+	app.SetMITMEnabled(false)
+	if app.mitmProxy != nil {
+		t.Fatal("SetMITMEnabled(false): proxy still present")
 	}
 }
 
@@ -125,7 +166,7 @@ func TestAppCoreServesHTTPAndCountsPackets(t *testing.T) {
 	resp.Body.Close()
 
 	// Garbage payload must be counted as a parse error, not processed.
-	app.HandlePacket([]byte{0xff, 0xff, 0xff})
+	app.HandlePacket([]byte{0xff, 0xff, 0xff}, false)
 	if app.PacketsErrors() == 0 {
 		t.Fatal("expected parse error counter to increment for garbage payload")
 	}

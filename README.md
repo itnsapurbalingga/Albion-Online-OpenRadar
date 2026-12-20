@@ -289,8 +289,7 @@ the fix ships as a patch release.
 
 ## Known Limitations
 
-- **Player positions**: Albion encrypts movement data. Players are detected and listed, but their live positions cannot
-  be placed on the radar without a Photon MITM proxy, which is out of scope. See
+- **Player positions**: Albion encrypts movement data. Players are detected and listed. Live positions are placed on the radar only when the Photon MITM proxy is enabled (`--mitm --mitm-server <addr>`); passive mode cannot decrypt the XOR layer. See
   [PLAYER_POSITIONS_MITM.md](docs/technical/PLAYER_POSITIONS_MITM.md).
 - **Some map backgrounds**: half of the Roads of Avalon maps, and the Hellgates, Corrupted Lairs and Smuggler's Dens, have no background tile. Turn off Map background in the radar settings panel on the Radar page.
 - **Event 46 timing**: `HarvestableChangeState` can skip sizes or arrive late depending on server batching. The radar

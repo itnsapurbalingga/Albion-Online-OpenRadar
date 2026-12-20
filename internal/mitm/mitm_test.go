@@ -189,6 +189,40 @@ func TestPositionDecrypter_DecryptEventPositions(t *testing.T) {
 	require.Equal(t, float32(-17.25), y)
 }
 
+func TestPositionDecrypter_DecryptEventPositions_NewCharacter(t *testing.T) {
+	p := NewPositionDecrypter()
+	xorCode := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	require.NoError(t, p.SetXorCode(xorCode))
+
+	// NewCharacter spawn events carry the XOR-encrypted position as a
+	// ByteArray param (slot 5 here), two floats at offsets 0 (X) and 4 (Y).
+	xBits := math.Float32bits(77.75)
+	yBits := math.Float32bits(-33.25)
+	raw := make(photon.ByteArray, 8)
+	binary.LittleEndian.PutUint32(raw[0:4], xBits)
+	binary.LittleEndian.PutUint32(raw[4:8], yBits)
+	for i := range 4 {
+		raw[i] ^= xorCode[i]
+		raw[4+i] ^= xorCode[4+i]
+	}
+
+	event := &photon.EventData{
+		Code: eventcodes.NewCharacter,
+		Parameters: map[byte]any{
+			0: int32(12345),
+			5: raw,
+		},
+	}
+	p.DecryptEventPositions(event)
+
+	x, okX := event.Parameters[4].(float32)
+	y, okY := event.Parameters[5].(float32)
+	require.True(t, okX)
+	require.True(t, okY)
+	require.InDelta(t, float64(77.75), float64(x), 0.001)
+	require.InDelta(t, float64(-33.25), float64(y), 0.001)
+}
+
 func TestExtractXorCode_FromKeySync(t *testing.T) {
 	params := map[byte]any{
 		252: int16(eventcodes.KeySync),
@@ -213,7 +247,7 @@ func TestProcessEncryptedEvent_DecryptsPlayerPositions(t *testing.T) {
 	require.NoError(t, err)
 
 	// Proxy generates its own DH key pair.
-	sess := newSession(dh, dirServerToClient, NewPositionDecrypter())
+	sess := newSession(dh, DirServerToClient, NewPositionDecrypter())
 	_, _ = sess.startDH()
 
 	// Peer (game server) generates its own DH key pair.
@@ -293,7 +327,7 @@ func TestProcessEncryptedEvent_NotReady_ForwardUnchanged(t *testing.T) {
 	require.NoError(t, err)
 
 	// Session with no peer key: not ready.
-	sess := newSession(dh, dirClientToServer, NewPositionDecrypter())
+	sess := newSession(dh, DirClientToServer, NewPositionDecrypter())
 	_, _ = sess.startDH()
 	require.False(t, sess.IsReady())
 
@@ -306,7 +340,7 @@ func TestSession_DerivesSeparateEncryptDecryptKeys(t *testing.T) {
 	dh, err := NewDH(DefaultConfig().DHPPrimeHex, DefaultConfig().DHGenerator)
 	require.NoError(t, err)
 
-	sess := newSession(dh, dirClientToServer, NewPositionDecrypter())
+	sess := newSession(dh, DirClientToServer, NewPositionDecrypter())
 	_, _ = sess.startDH()
 
 	// Two different peers yield two different shared secrets.
@@ -344,8 +378,8 @@ func buildTestPhotonPacket(paramKey byte, paramType byte, paramData []byte) []by
 
 	// Command payload: signalByte + msgType + opData.
 	cmdPayload := make([]byte, 0, 2+len(opData))
-	cmdPayload = append(cmdPayload, byte(0))   // signalByte
-	cmdPayload = append(cmdPayload, byte(2))   // msgType = request
+	cmdPayload = append(cmdPayload, byte(0)) // signalByte
+	cmdPayload = append(cmdPayload, byte(2)) // msgType = request
 	cmdPayload = append(cmdPayload, opData...)
 
 	// Command header: cmdType(4 bytes) + cmdLen(4) + seq(4).
@@ -355,8 +389,8 @@ func buildTestPhotonPacket(paramKey byte, paramType byte, paramData []byte) []by
 
 	// Photon header: peerId(2) + flags(1) + commandCount(1) + timestamp+challenge(8).
 	photonHeader := make([]byte, 12)
-	photonHeader[2] = byte(0)        // flags = unencrypted
-	photonHeader[3] = byte(1)        // commandCount = 1
+	photonHeader[2] = byte(0) // flags = unencrypted
+	photonHeader[3] = byte(1) // commandCount = 1
 
 	packet := make([]byte, 0, len(photonHeader)+len(cmdHeader)+len(cmdPayload))
 	packet = append(packet, photonHeader...)
@@ -392,13 +426,13 @@ func TestInterceptDHKeys_SubstitutesProxyPublicKey(t *testing.T) {
 		sessions:     make(map[sessionKey]*session),
 		posDecrypter: NewPositionDecrypter(),
 	}
-	modified := p.interceptDHKeys(payloadCopy, "127.0.0.1:12345", dirClientToServer)
+	modified := p.interceptDHKeys(payloadCopy, "127.0.0.1:12345", DirClientToServer)
 
 	// The payload must have been modified: peer's key replaced with proxy's key.
 	require.NotEqual(t, payload, modified)
 
 	// The proxy's public key should now appear in the modified payload.
-	sess := p.getOrCreateSessionDir("127.0.0.1:12345", dirClientToServer)
+	sess := p.getOrCreateSessionDir("127.0.0.1:12345", DirClientToServer)
 	idx := bytes.Index(modified, sess.publicKey)
 	require.GreaterOrEqual(t, idx, 0, "proxy public key not found in modified payload")
 
@@ -406,7 +440,7 @@ func TestInterceptDHKeys_SubstitutesProxyPublicKey(t *testing.T) {
 	require.NotNil(t, sess.Crypto())
 
 	// The opposite session should have an encrypt key derived from the same bytes.
-	oppSess := p.getOrCreateSessionDir("127.0.0.1:12345", dirServerToClient)
+	oppSess := p.getOrCreateSessionDir("127.0.0.1:12345", DirServerToClient)
 	require.NotNil(t, oppSess.EncryptCrypto())
 }
 
@@ -422,7 +456,7 @@ func TestInterceptDHKeys_NoDHKey_Passthrough(t *testing.T) {
 		sessions:     make(map[sessionKey]*session),
 		posDecrypter: NewPositionDecrypter(),
 	}
-	modified := p.interceptDHKeys(payload, "127.0.0.1:12345", dirClientToServer)
+	modified := p.interceptDHKeys(payload, "127.0.0.1:12345", DirClientToServer)
 
 	// No DH key found: payload should be unchanged.
 	require.Equal(t, payload, modified)
@@ -443,4 +477,3 @@ func TestFindByteArrayParam(t *testing.T) {
 	// Wrong size: not found.
 	require.Nil(t, findByteArrayParam(params, 8))
 }
-

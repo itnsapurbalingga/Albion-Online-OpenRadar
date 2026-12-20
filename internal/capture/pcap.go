@@ -50,7 +50,7 @@ func openLiveCapture(ctx context.Context, iface NetworkInterface) (*Capturer, er
 	if err != nil {
 		return nil, fmt.Errorf("open device %q: %w", iface.Device, err)
 	}
-	filter := fmt.Sprintf("udp and (dst port %d or src port %d)", AlbionPort, AlbionPort)
+	filter := BuildUDPPortFilter(AlbionPorts)
 	if err := handle.SetBPFFilter(filter); err != nil {
 		handle.Close()
 		return nil, fmt.Errorf("set BPF filter on %q: %w", iface.Device, err)
@@ -202,8 +202,14 @@ func (c *Capturer) processPacket(p gopacket.Packet) {
 	if !ok || len(udp.Payload) == 0 || c.onPacket == nil {
 		return
 	}
+	// Direction: if the destination is an Albion port, it's client->server;
+	// if the source is an Albion port, it's server->client.
+	serverToClient := false
+	if IsAlbionPort(uint16(udp.SrcPort)) && !IsAlbionPort(uint16(udp.DstPort)) {
+		serverToClient = true
+	}
 	c.bytesReceived.Add(uint64(len(udp.Payload)))
-	c.onPacket(udp.Payload)
+	c.onPacket(udp.Payload, serverToClient)
 }
 
 func EnumerateInterfaces() ([]NetworkInterface, error) {

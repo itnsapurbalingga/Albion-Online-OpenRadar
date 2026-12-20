@@ -38,6 +38,7 @@ describe('EventRouter', () => {
         handlers = {
             playersHandler: {
                 updateLocalPlayerPosition: vi.fn(),
+                updatePlayerPosition: vi.fn(),
                 removePlayer: vi.fn(),
                 handleNewPlayerEvent: vi.fn(),
                 handleMountedPlayerEvent: vi.fn(),
@@ -630,6 +631,7 @@ describe('EventRouter', () => {
 
             expect(handlers.mobsHandler.updateMobPosition).toHaveBeenCalledWith(12345, 100, 200);
             expect(handlers.mobsHandler.updateMistPosition).toHaveBeenCalledWith(12345, 100, 200);
+            expect(handlers.playersHandler.updatePlayerPosition).toHaveBeenCalledWith(12345, 100, 200);
         });
     });
 

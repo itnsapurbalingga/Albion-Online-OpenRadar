@@ -136,8 +136,18 @@ func (c *Core) TunRunning() bool { return c.tunRunning.Load() }
 func (c *Core) IsRecording() bool { return c.app.IsRecording() }
 
 // HandlePacket feeds one Albion UDP payload directly into the Photon parser
-// (called by the native tunnel via TunService).
-func (c *Core) HandlePacket(data []byte) { c.app.HandlePacket(data) }
+// and MITM passive path (called by the native tunnel via TunService). This
+// defaults to client->server direction; prefer HandlePacketWithDirection when
+// the tunnel can report the flow direction so KeySync/XorCode and
+// server->client positions are decrypted correctly.
+func (c *Core) HandlePacket(data []byte) { c.app.HandlePacket(data, false) }
+
+// HandlePacketWithDirection feeds one Albion UDP payload with an explicit flow
+// direction (true = server->client, false = client->server). The native tunnel
+// should call this so decryption uses the correct Photon session.
+func (c *Core) HandlePacketWithDirection(data []byte, serverToClient bool) {
+	c.app.HandlePacket(data, serverToClient)
+}
 
 // HandleRawPacket records one raw IP packet from the TUN device (called by
 // the native tunnel via TunService; no-op unless recording is enabled).

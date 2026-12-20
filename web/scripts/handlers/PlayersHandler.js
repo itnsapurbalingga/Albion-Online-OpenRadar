@@ -5,7 +5,7 @@ import alertSound from "../utils/AlertSound.js";
 
 const TRACKING_CAP = 100;
 
-class Player {
+export class Player {
     constructor(posX, posY, id, nickname, guildName1, faction, allianceName, equipments, spells) {
         this.posX = posX;
         this.posY = posY;
@@ -25,6 +25,7 @@ class Player {
         this.mounted = false;
         this.detectedAt = Date.now();
         this.lastUpdateTime = Date.now();
+        this.hasPosition = false; // set true once a Move event delivers a real position
     }
 
     touch() {
@@ -189,7 +190,15 @@ export class PlayersHandler {
             if (hasFaction) existingPlayer.faction = faction;
             existingPlayer.touch();
         } else if (this.playersList.length < TRACKING_CAP) {
-            const player = new Player(0, 0, id, nickname, guildName, faction, allianceName, equipments, spells);
+            // MITM-decrypted spawn position (Parameters[4]/[5] on NewCharacter)
+            // when available; otherwise the player starts at (0,0) and gains a
+            // real position on the first Move event.
+            const posX = typeof Parameters[4] === 'number' ? Parameters[4] : 0;
+            const posY = typeof Parameters[5] === 'number' ? Parameters[5] : 0;
+            const player = new Player(posX, posY, id, nickname, guildName, faction, allianceName, equipments, spells);
+            if (typeof Parameters[4] === 'number' && typeof Parameters[5] === 'number') {
+                player.hasPosition = true;
+            }
             this.playersList.push(player);
         }
 
@@ -248,6 +257,16 @@ export class PlayersHandler {
     updateLocalPlayerPosition(posX, posY) {
         this.localPlayer.posX = posX;
         this.localPlayer.posY = posY;
+    }
+
+    updatePlayerPosition(id, posX, posY) {
+        const player = this.playersList.find(p => p.id === id);
+        if (player) {
+            player.posX = posX;
+            player.posY = posY;
+            player.hasPosition = true;
+            player.touch();
+        }
     }
 
     UpdatePlayerHealth(Parameters) {
@@ -379,16 +398,30 @@ export class PlayersHandler {
     /**
      * Get filtered players based on type settings (zone-aware)
      * In blackzone, ALL players are threats - filter uses showDangerous setting
+     * Also drops players without a live position (fresh spawns at 0,0) and
+     * players outside the nearby radius setting, to bound memory and draw cost.
      * @returns {Player[]} - Filtered list of players
      */
     getFilteredPlayers() {
         const showPassive = settingsSync.getBool('settingPlayersPassive');
         const showFaction = settingsSync.getBool('settingPlayersFaction');
         const showDangerous = settingsSync.getBool('settingPlayersHostile');
+        const nearbyRadius = settingsSync.getNumber('settingPlayersNearbyRadius');
 
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const localX = this.localPlayer.posX;
+        const localY = this.localPlayer.posY;
+
+        const dx = (x, y) => Math.sqrt((x - localX) ** 2 + (y - localY) ** 2);
 
         return this.playersList.filter(player => {
+            // Only draw players that have received a real Move position.
+            // Fresh spawns (NewCharacter only) start at 0,0 with no position.
+            if (!player.hasPosition) return false;
+
+            // Respect the nearby radius so distant players don't consume RAM/draw cycles.
+            if (nearbyRadius > 0 && dx(player.posX, player.posY) > nearbyRadius) return false;
+
             // In blackzone, ALL players are threats - use showDangerous setting
             if (pvpType === 'black') {
                 return showDangerous;
@@ -402,22 +435,43 @@ export class PlayersHandler {
     }
 
     getPlayersByType() {
-        const filtered = this.getFilteredPlayers().slice(0, settingsSync.getNumber('settingPlayersMaxDisplayed'));
+        const max = settingsSync.getNumber('settingPlayersMaxDisplayed');
+        const showPassive = settingsSync.getBool('settingPlayersPassive');
+        const showFaction = settingsSync.getBool('settingPlayersFaction');
+        const showDangerous = settingsSync.getBool('settingPlayersHostile');
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
 
-        // In blackzone, ALL players are threats
-        if (pvpType === 'black') {
-            return {
-                hostile: filtered,
-                faction: [],
-                passive: []
-            };
+        // Categorize all tracked players by type and apply the boolean type filters.
+        // Position/distance filtering is applied in getFilteredPlayers() for rendering.
+        const byType = { hostile: [], faction: [], passive: [] };
+
+        for (const player of this.playersList) {
+            let keep;
+            if (pvpType === 'black') {
+                keep = showDangerous;
+            } else if (player.isPassive()) {
+                keep = showPassive;
+            } else if (player.isFactionPlayer()) {
+                keep = showFaction;
+            } else {
+                keep = showDangerous;
+            }
+            if (!keep) continue;
+            if (pvpType === 'black') {
+                byType.hostile.push(player);
+            } else if (player.isPassive()) {
+                byType.passive.push(player);
+            } else if (player.isFactionPlayer()) {
+                byType.faction.push(player);
+            } else {
+                byType.hostile.push(player);
+            }
         }
 
         return {
-            hostile: filtered.filter(p => p.isHostile()),
-            faction: filtered.filter(p => p.isFactionPlayer()),
-            passive: filtered.filter(p => p.isPassive())
+            hostile: byType.hostile.slice(0, max),
+            faction: byType.faction.slice(0, max),
+            passive: byType.passive.slice(0, max)
         };
     }
 

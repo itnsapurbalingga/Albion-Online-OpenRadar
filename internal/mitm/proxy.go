@@ -19,33 +19,35 @@ import (
 // package so this package can inspect unencrypted commands without importing
 // internals).
 const (
-	msgTypeRequest    = byte(2)
-	msgTypeResponse   = byte(3)
+	msgTypeRequest     = byte(2)
+	msgTypeResponse    = byte(3)
 	msgTypeResponseAlt = byte(7)
-	msgTypeEvent      = byte(4)
-	msgTypeEncrypted  = byte(131)
+	msgTypeEvent       = byte(4)
+	msgTypeEncrypted   = byte(131)
 )
 
-// direction describes which side of the proxy a packet flows from/to.
-type direction int
+// Direction describes which side of the proxy a packet flows from/to.
+type Direction int
 
 const (
-	dirClientToServer direction = iota
-	dirServerToClient
+	// DirClientToServer is traffic from the Albion client to the game server.
+	DirClientToServer Direction = iota
+	// DirServerToClient is traffic from the game server to the Albion client.
+	DirServerToClient
 )
 
-// sessionKey uniquely identifies a session by client address and direction.
+// sessionKey uniquely identifies a session by client address and Direction.
 type sessionKey struct {
 	addr string
-	dir  direction
+	dir  Direction
 }
 
 // session holds the cryptographic state for one MITM session between the
 // Albion client and the game server. The proxy performs two independent
 // Diffie-Hellman exchanges (client<->proxy and proxy<->server), yielding
-// separate AES keys for each direction.
+// separate AES keys for each Direction.
 //
-// For a given direction, the proxy derives two keys:
+// For a given Direction, the proxy derives two keys:
 //   - decryptCrypto: derived from the peer's public key + our private key,
 //     used to decrypt traffic arriving from the peer.
 //   - encryptCrypto: derived from the remote side's public key + our private
@@ -54,28 +56,28 @@ type sessionKey struct {
 // Both keys are required before the session is "ready" to decrypt/re-encrypt
 // packets.
 type session struct {
-	mu           sync.RWMutex
-	dh           *DH
-	dir          direction
-	privateKey   *big.Int
-	publicKey    []byte
-	peerPublic   []byte // peer's DH public value (observed from the wire)
-	remotePublic []byte // remote side's DH public value (observed from the wire)
+	mu            sync.RWMutex
+	dh            *DH
+	dir           Direction
+	privateKey    *big.Int
+	publicKey     []byte
+	peerPublic    []byte // peer's DH public value (observed from the wire)
+	remotePublic  []byte // remote side's DH public value (observed from the wire)
 	decryptCrypto *PhotonCrypto
-	encryptCrypto  *PhotonCrypto
-	xorCode      *XorCode
-	posDecrypter *PositionDecrypter
-	ready        bool
-	readyChan    chan struct{}
+	encryptCrypto *PhotonCrypto
+	xorCode       *XorCode
+	posDecrypter  *PositionDecrypter
+	ready         bool
+	readyChan     chan struct{}
 }
 
-// newSession creates a MITM session for one direction.
-func newSession(dh *DH, dir direction, posDecrypter *PositionDecrypter) *session {
+// newSession creates a MITM session for one Direction.
+func newSession(dh *DH, dir Direction, posDecrypter *PositionDecrypter) *session {
 	return &session{
-		dh:          dh,
-		dir:         dir,
+		dh:           dh,
+		dir:          dir,
 		posDecrypter: posDecrypter,
-		readyChan:   make(chan struct{}),
+		readyChan:    make(chan struct{}),
 	}
 }
 
@@ -219,7 +221,7 @@ func (s *session) processEncryptedEvent(encrypted []byte) (*photon.EventData, []
 	// Extract XorCode from KeySync events (server->client only).
 	// KeySync (602) is carried in Parameters[252] for generic events
 	// (dispatch byte 1), since event.Code is a byte and cannot hold 602.
-	if s.dir == dirServerToClient {
+	if s.dir == DirServerToClient {
 		if realCode, ok := event.Parameters[252].(int16); ok && realCode == int16(eventcodes.KeySync) {
 			if code, ok := extractXorCode(event.Parameters); ok {
 				s.mu.Lock()
@@ -245,6 +247,47 @@ func (s *session) processEncryptedEvent(encrypted []byte) (*photon.EventData, []
 		return event, nil, err
 	}
 	return event, reencrypted, nil
+}
+
+// processEncryptedEventForCapture decrypts an encrypted event, extracts the
+// XorCode from KeySync events (server->client), decrypts player positions, and
+// returns the event WITHOUT re-encrypting. It is used by passive capture
+// ingestion (IngestCapturePacket) where the decrypted event is broadcast but
+// the packet is not forwarded upstream, so the encrypt key is not required.
+func (s *session) processEncryptedEventForCapture(encrypted []byte) (*photon.EventData, error) {
+	plaintext, err := s.decryptPayload(encrypted)
+	if err != nil {
+		return nil, err
+	}
+	event, err := photon.DeserializeEvent(plaintext)
+	if err != nil {
+		return nil, err
+	}
+	photon.PostProcessEvent(event)
+
+	// Extract XorCode from KeySync events (server->client only).
+	// KeySync (602) is carried in Parameters[252] for generic events
+	// (dispatch byte 1), since event.Code is a byte and cannot hold 602.
+	if s.dir == DirServerToClient {
+		if realCode, ok := event.Parameters[252].(int16); ok && realCode == int16(eventcodes.KeySync) {
+			if code, ok := extractXorCode(event.Parameters); ok {
+				s.mu.Lock()
+				if s.xorCode == nil {
+					var c XorCode
+					copy(c[:], code[:8])
+					s.xorCode = &c
+					s.posDecrypter.SetXorCode(code[:8])
+				}
+				s.mu.Unlock()
+			}
+		}
+	}
+
+	// Decrypt player positions for Move events.
+	if s.posDecrypter != nil {
+		s.posDecrypter.DecryptEventPositions(event)
+	}
+	return event, nil
 }
 
 // reencryptEvent serializes an event back to wire format and encrypts it.
@@ -298,12 +341,12 @@ func appendTypeAndValue(buf []byte, val any) []byte {
 		buf = append(buf, 7) // photon.typeString
 		buf = appendString(buf, v)
 	case []byte:
-		buf = append(buf, 19) // photon.typeCustom
+		buf = append(buf, 19)      // photon.typeCustom
 		buf = append(buf, byte(0)) // custom type ID
 		buf = appendCompressedInt(buf, len(v))
 		buf = append(buf, v...)
 	case photon.ByteArray:
-		buf = append(buf, 19) // photon.typeCustom
+		buf = append(buf, 19)      // photon.typeCustom
 		buf = append(buf, byte(0)) // custom type ID
 		buf = appendCompressedInt(buf, len(v))
 		buf = append(buf, []byte(v)...)
@@ -510,13 +553,13 @@ func (p *proxy) handleClientPacket(payload []byte, raddr *net.UDPAddr) {
 
 	// Detect encrypted packets (flags == 1 at photon header offset 2).
 	if len(payload) >= photonPHeaderLen && payload[2] == 1 {
-		p.handleEncrypted(payload, key, dirClientToServer, raddr)
+		p.handleEncrypted(payload, key, DirClientToServer, raddr)
 		return
 	}
 
 	// Unencrypted packet: intercept DH keys, parse for event passthrough,
 	// then forward (possibly with substituted public key).
-	payload = p.interceptDHKeys(payload, key, dirClientToServer)
+	payload = p.interceptDHKeys(payload, key, DirClientToServer)
 
 	parser := photon.NewPhotonParser(
 		func(ev *photon.EventData) {
@@ -534,10 +577,10 @@ func (p *proxy) handleClientPacket(payload []byte, raddr *net.UDPAddr) {
 	p.forwardClient(payload, raddr)
 }
 
-// handleEncrypted processes an encrypted packet for a given direction. When
+// handleEncrypted processes an encrypted packet for a given Direction. When
 // the session is ready it decrypts, processes (position decryption), and
 // re-encrypts the payload; otherwise it falls back to forwarding verbatim.
-func (p *proxy) handleEncrypted(payload []byte, key string, dir direction, raddr *net.UDPAddr) {
+func (p *proxy) handleEncrypted(payload []byte, key string, dir Direction, raddr *net.UDPAddr) {
 	sess := p.getOrCreateSessionDir(key, dir)
 
 	if p.onEncrypted != nil {
@@ -682,12 +725,12 @@ func (p *proxy) serveFlow(f *clientFlow) {
 
 		// Detect encrypted packets (flags == 1 at photon header offset 2).
 		if len(payload) >= photonPHeaderLen && payload[2] == 1 {
-			p.handleEncrypted(payload, key, dirServerToClient, f.clientAddr)
+			p.handleEncrypted(payload, key, DirServerToClient, f.clientAddr)
 			continue
 		}
 
 		// Unencrypted packet: intercept DH keys, then forward.
-		payload = p.interceptDHKeys(payload, key, dirServerToClient)
+		payload = p.interceptDHKeys(payload, key, DirServerToClient)
 		p.forwardToClient(f.clientAddr, payload)
 	}
 }
@@ -721,9 +764,9 @@ func (p *proxy) removeFlow(addr *net.UDPAddr) {
 }
 
 // getOrCreateSessionDir returns the session for a remote address and
-// direction, creating it if needed and starting the DH exchange
+// Direction, creating it if needed and starting the DH exchange
 // synchronously so the public key is immediately available.
-func (p *proxy) getOrCreateSessionDir(addr string, dir direction) *session {
+func (p *proxy) getOrCreateSessionDir(addr string, dir Direction) *session {
 	p.sessionsMu.Lock()
 	defer p.sessionsMu.Unlock()
 	k := sessionKey{addr: addr, dir: dir}
@@ -743,12 +786,12 @@ func (p *proxy) getOrCreateSessionDir(addr string, dir direction) *session {
 // interceptDHKeys scans an unencrypted Photon packet for Diffie-Hellman
 // public keys. When a peer's public key (a ByteArray parameter of prime
 // byte length) is observed in an operation request or response, it is:
-//   1. Recorded on the session so the AES decrypt key can be derived.
-//   2. Substituted with the proxy's own public key in the raw payload bytes
-//      so the remote side establishes a key with the proxy instead.
+//  1. Recorded on the session so the AES decrypt key can be derived.
+//  2. Substituted with the proxy's own public key in the raw payload bytes
+//     so the remote side establishes a key with the proxy instead.
 //
 // The (possibly modified) payload is returned.
-func (p *proxy) interceptDHKeys(payload []byte, addr string, dir direction) []byte {
+func (p *proxy) interceptDHKeys(payload []byte, addr string, dir Direction) []byte {
 	if len(payload) < photonPHeaderLen {
 		return payload
 	}
@@ -760,13 +803,13 @@ func (p *proxy) interceptDHKeys(payload []byte, addr string, dir direction) []by
 
 	sess := p.getOrCreateSessionDir(addr, dir)
 
-	// Determine the opposite direction so we can cross-update the paired
-	// session (each direction needs both peers' public keys).
-	var oppDir direction
-	if dir == dirClientToServer {
-		oppDir = dirServerToClient
+	// Determine the opposite Direction so we can cross-update the paired
+	// session (each Direction needs both peers' public keys).
+	var oppDir Direction
+	if dir == DirClientToServer {
+		oppDir = DirServerToClient
 	} else {
-		oppDir = dirClientToServer
+		oppDir = DirClientToServer
 	}
 	oppSess := p.getOrCreateSessionDir(addr, oppDir)
 
@@ -790,7 +833,7 @@ func (p *proxy) interceptDHKeys(payload []byte, addr string, dir direction) []by
 		offset += 4 // skip cmdType, channelId, commandFlags, reserved
 		cmdLen := int(binary.BigEndian.Uint32(payload[offset:]))
 		offset += 4
-		offset += 4 // skip reliableSequenceNumber
+		offset += 4  // skip reliableSequenceNumber
 		cmdLen -= 12 // commandHeaderLength
 
 		if cmdLen < 2 || offset+cmdLen > len(payload) {
@@ -1128,6 +1171,73 @@ func (p *Proxy) IsEnabled() bool {
 // through HandlePacket while MITM mode is active.
 func (p *Proxy) IngestPacket(payload []byte) {
 	p.handleClientPacket(payload, nil)
+}
+
+// IngestCapturePacket feeds a captured UDP payload into the MITM proxy for
+// AES decryption and player-position extraction. Unlike the in-path loop, this
+// does not forward anything upstream: it is intended for passive capture
+// pipelines (libpcap or PCAP-over-TCP from PCAPdroid) that want decrypted
+// player positions without routing the Albion client through the proxy.
+//
+// Encrypted packets are decrypted, positions are decrypted via the XorCode,
+// and the resulting event is emitted through onEvent (-> WebSocket broadcast).
+// Unencrypted packets are scanned for Diffie-Hellman public keys to advance
+// the session state, but their events are left to the passive parser to avoid
+// double-broadcasting.
+func (p *Proxy) IngestCapturePacket(payload []byte, dir Direction) {
+	key := "capture"
+	if len(payload) >= photonPHeaderLen && payload[2] == 1 {
+		p.ingestEncrypted(payload, key, dir)
+		return
+	}
+	// Unencrypted: intercept DH keys only; passive parser emits events.
+	p.interceptDHKeys(payload, key, dir)
+}
+
+func (p *proxy) ingestEncrypted(payload []byte, key string, dir Direction) {
+	sess := p.getOrCreateSessionDir(key, dir)
+	if p.onEncrypted != nil {
+		p.onEncrypted()
+	}
+	if !sess.IsReady() {
+		// DH exchange not complete yet: cannot decrypt. Drop silently;
+		// future packets will retry once keys are established.
+		return
+	}
+	// The UDP datagram is a full Photon packet (12-byte header with flags==1)
+	// followed by the AES ciphertext that decryptPayload/processEncryptedEvent
+	// expects. Strip the header so the session receives raw ciphertext.
+	ciphertext, ok := extractEncryptedPayload(payload)
+	if !ok {
+		return
+	}
+	// Passive capture only needs decryption (and position extraction); it does
+	// not re-encrypt for forwarding. Accept a session that has a decrypt key
+	// even if the encrypt key (opposite-direction) is not yet established.
+	if sess.Crypto() == nil {
+		return
+	}
+	event, err := sess.processEncryptedEventForCapture(ciphertext)
+	if err != nil {
+		if p.onError != nil {
+			p.onError(err)
+		}
+		return
+	}
+	if p.onEvent != nil && event != nil {
+		p.onEvent(event)
+	}
+}
+
+// extractEncryptedPayload returns the AES ciphertext portion of a fully
+// encrypted Photon packet (Photon header flags == 1). The 12-byte header
+// (peerId, flags, commandCount, timestamp+challenge) precedes the ciphertext
+// that PhotonCrypto.Decrypt and processEncryptedEvent expect.
+func extractEncryptedPayload(payload []byte) ([]byte, bool) {
+	if len(payload) < photonPHeaderLen || payload[2] != 1 {
+		return nil, false
+	}
+	return payload[photonPHeaderLen:], true
 }
 
 const photonPHeaderLen = 12

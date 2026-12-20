@@ -354,6 +354,7 @@ export function onEvent(Parameters) {
             const posY = Parameters[5];
             mobsHandler.updateMistPosition(id, posX, posY);
             mobsHandler.updateMobPosition(id, posX, posY);
+            playersHandler?.updatePlayerPosition(id, posX, posY);
             break;
 
         case EventCodes.NewCharacter:

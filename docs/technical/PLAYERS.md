@@ -9,9 +9,14 @@ How OpenRadar tracks and shows other players within the limits the Albion protoc
 Players are detected from `Event 29 NewCharacter`. Nickname, guild, alliance, faction flag, equipment ids and
 spell ids come from its parameters; no health field is read at spawn.
 
-Live positions do not. They are XOR-encrypted on the wire, so `PlayersDrawing.invalidate` is a deliberate no-op and no
-player is ever drawn on the radar canvas. Players surface in the players list instead, through
-`PlayerListRenderer.js`. See [PLAYER_POSITIONS_MITM.md](./PLAYER_POSITIONS_MITM.md) for why.
+Live positions do not, passively. They are XOR-encrypted on the wire, so in
+passive mode `PlayersDrawing.invalidate` is a deliberate no-op and no player is
+ever drawn on the radar canvas; players surface in the players list instead,
+through `PlayerListRenderer.js`. With the Photon MITM proxy enabled
+(`--mitm --mitm-server <addr>`), the XorCode is extracted from the KeySync
+event and encrypted positions in events 3 and 29 are decrypted, so players are
+drawn at their live coordinates. See
+[PLAYER_POSITIONS_MITM.md](./PLAYER_POSITIONS_MITM.md) for the details.
 
 ## Detection
 

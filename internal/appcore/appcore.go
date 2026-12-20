@@ -206,37 +206,28 @@ func New(parentCtx context.Context, cfg Config, manager *capture.Manager, allIfa
 	app.mitmEnabled = mitmEnabled
 	app.mitmInPath = cfg.MITMInPath
 
-	if mitmEnabled && cfg.MITMInPath && cfg.MITMServerAddr != "" {
-		proxyCfg := mitm.Config{
-			Enabled:     true,
-			ListenAddr:  cfg.MITMListenAddr,
-			ServerAddr:  cfg.MITMServerAddr,
-			LocalAddr:   cfg.MITMLocalAddr,
-			DHPPrimeHex: cfg.MITMDHPrimeHex(),
-			DHGenerator: 22,
-		}
-		proxy, err := mitm.NewProxy(
-			proxyCfg,
-			app.onPhotonEvent, // decrypted events go to the same pipeline
-			app.onPhotonEncrypted,
-			app.onPhotonError,
-		)
-		if err != nil {
+	// Create the MITM proxy whenever enabled. In-path interception (client
+	// redirected to the proxy socket, forwarding to the game server) is active
+	// only when --mitm-inpath and --mitm-server are configured. In the default
+	// passive capture mode the proxy is created but not bound/relayed; it is
+	// instead fed by the capture pipeline via IngestCapturePacket, which
+	// decrypts positions without forwarding or duplicating traffic.
+	if mitmEnabled {
+		if err := app.ensureMITMProxy(); err != nil {
 			cancel()
 			return nil, fmt.Errorf("failed to create MITM proxy: %w", err)
 		}
-		app.mitmProxy = proxy
-		logger.PrintInfo("MITM", "Photon MITM proxy initialized (in-path, listen=%s, server=%s)",
-			cfg.MITMListenAddr, cfg.MITMServerAddr)
-	} else if mitmEnabled {
-		if cfg.MITMServerAddr == "" {
-			logger.PrintWarn("MITM", "MITM enabled but no --mitm-server set; running passive (no interception)")
+		if app.mitmInPath && cfg.MITMServerAddr != "" {
+			logger.PrintInfo("MITM", "Photon MITM proxy initialized (in-path, listen=%s, server=%s)",
+				cfg.MITMListenAddr, cfg.MITMServerAddr)
 		} else {
-			logger.PrintInfo("MITM", "MITM enabled (toggle ON); passive capture active, in-path interception not enabled (use --mitm-inpath)")
+			logger.PrintInfo("MITM", "Photon MITM proxy initialized (passive capture; use --mitm-inpath for live interception)")
 		}
 	}
 
-	manager.OnPacket(app.HandlePacket)
+	manager.OnPacket(func(payload []byte, serverToClient bool) {
+		app.HandlePacket(payload, serverToClient)
+	})
 	return app, nil
 }
 
@@ -267,29 +258,16 @@ func (app *App) SetMITMEnabled(v bool) {
 	}
 }
 
-func (app *App) startMITMInPath() {
-	app.mitmMu.Lock()
-	defer app.mitmMu.Unlock()
-	if !app.mitmInPath {
-		logger.PrintInfo("MITM", "MITM enabled but in-path interception not enabled; passive capture active")
-		return
-	}
+// ensureMITMProxy creates the MITM proxy if it does not exist yet. The proxy
+// binds/relays only in in-path mode with a configured server; otherwise it is
+// a passive capture proxy fed by IngestCapturePacket (no forwarding). Safe to
+// call repeatedly; only the first call allocates the proxy.
+func (app *App) ensureMITMProxy() error {
 	if app.mitmProxy != nil {
-		if !app.mitmStarted {
-			if err := app.mitmProxy.Start(); err != nil {
-				logger.PrintError("MITM", "failed to start MITM proxy: %v", err)
-				return
-			}
-			app.mitmStarted = true
-		}
-		return
-	}
-	if app.cfg.MITMServerAddr == "" {
-		logger.PrintWarn("MITM", "MITM in-path enabled but no --mitm-server; passive (no interception)")
-		return
+		return nil
 	}
 	proxy, err := mitm.NewProxy(mitm.Config{
-		Enabled:     true,
+		Enabled:     app.mitmInPath && app.cfg.MITMServerAddr != "",
 		ListenAddr:  app.cfg.MITMListenAddr,
 		ServerAddr:  app.cfg.MITMServerAddr,
 		LocalAddr:   app.cfg.MITMLocalAddr,
@@ -297,15 +275,40 @@ func (app *App) startMITMInPath() {
 		DHGenerator: 22,
 	}, app.onPhotonEvent, app.onPhotonEncrypted, app.onPhotonError)
 	if err != nil {
+		return err
+	}
+	app.mitmProxy = proxy
+	return nil
+}
+
+func (app *App) startMITMInPath() {
+	app.mitmMu.Lock()
+	defer app.mitmMu.Unlock()
+	if !app.mitmInPath {
+		logger.PrintInfo("MITM", "MITM enabled but in-path interception not enabled; passive capture active")
+		if err := app.ensureMITMProxy(); err != nil {
+			logger.PrintError("MITM", "failed to create passive MITM proxy: %v", err)
+		}
+		return
+	}
+	if app.cfg.MITMServerAddr == "" {
+		logger.PrintWarn("MITM", "MITM in-path enabled but no --mitm-server; passive (no interception)")
+		if err := app.ensureMITMProxy(); err != nil {
+			logger.PrintError("MITM", "failed to create passive MITM proxy: %v", err)
+		}
+		return
+	}
+	if err := app.ensureMITMProxy(); err != nil {
 		logger.PrintError("MITM", "failed to create MITM proxy: %v", err)
 		return
 	}
-	if err := proxy.Start(); err != nil {
-		logger.PrintError("MITM", "failed to start MITM proxy: %v", err)
-		return
+	if !app.mitmStarted {
+		if err := app.mitmProxy.Start(); err != nil {
+			logger.PrintError("MITM", "failed to start MITM proxy: %v", err)
+			return
+		}
+		app.mitmStarted = true
 	}
-	app.mitmProxy = proxy
-	app.mitmStarted = true
 }
 
 func (app *App) stopMITMProxy() {
@@ -393,7 +396,9 @@ func (app *App) StartBackground() error {
 		} else {
 			logger.PrintSuccess("NET", "Android PCAP receiver: %s (TCP)", listener.Addr())
 			app.wg.Go(func() {
-				if err := capture.ServePCAP(app.ctx, listener, app.HandlePacket, func(err error) {
+				if err := capture.ServePCAP(app.ctx, listener, func(payload []byte, serverToClient bool) {
+					app.HandlePacket(payload, serverToClient)
+				}, func(err error) {
 					logger.PrintWarn("PKT", "%v", err)
 				}); err != nil && app.ctx.Err() == nil {
 					logger.PrintError("PKT", "Android PCAP receiver stopped: %v", err)
@@ -402,10 +407,11 @@ func (app *App) StartBackground() error {
 		}
 	}
 
-	// Start the Photon MITM proxy when enabled. It binds to its own UDP
-	// socket and feeds decrypted events into onPhotonEvent. Guarded so a
-	// runtime toggle never double-starts it.
-	if app.mitmProxy != nil {
+	// Start the Photon MITM proxy when enabled. In-path interception binds to
+	// its own UDP socket and relays to the game server; passive capture mode
+	// does not bind a socket and instead feeds packets via IngestCapturePacket
+	// from the capture pipeline. Guarded so a runtime toggle never double-starts.
+	if app.mitmProxy != nil && app.mitmInPath {
 		app.mitmMu.Lock()
 		if !app.mitmStarted {
 			if err := app.mitmProxy.Start(); err != nil {
@@ -488,27 +494,39 @@ func (app *App) IsRecording() bool { return app.recorder.IsRecording() }
 
 // --- packet pipeline (identical semantics to the original desktop App) ---
 
-// HandlePacket feeds one UDP payload into the Photon parser.
+// HandlePacket feeds one UDP payload into the Photon parser and, when the MITM
+// proxy is available, into the proxy's passive capture path so encrypted
+// player positions can be decrypted and broadcast without in-path interception.
 //
-// When the MITM proxy is running in-path (--mitm-inpath), the game client's
-// traffic is routed to the proxy's own UDP socket and the proxy owns
-// interception/relay. Feeding captured copies here would double-forward
-// upstream traffic and duplicate events, so captured packets stay on the
-// passive parser instead. Without in-path (the default, including default-ON
-// builds started without --mitm-inpath) this remains the normal passive path
-// and an enabled toggle never hijacks it.
-func (app *App) HandlePacket(payload []byte) {
-	if app.mitmProxy != nil && app.mitmInPath {
-		// The proxy owns the in-path socket; do not ingest captured copies
-		// into it (that would forward them a second time). Keep the passive
-		// parser for counters/errors on the wire copy.
-		if app.photonParser.ReceivePacket(payload) {
-			app.packetsProcessed.Add(1)
-		}
-		return
-	}
+// serverToClient is true for server->client packets (source port is an Albion
+// port), false for client->server. Direction selects the MITM decryption
+// session; KeySync events (which carry the XorCode) are server->client only.
+//
+// When the MITM proxy is running in-path (--mitm-inpath), the proxy owns the
+// game client's UDP socket and ingests packets itself; captured copies must
+// not be re-forwarded. In that case this function still runs the passive parser
+// for counters and unencrypted events only.
+func (app *App) HandlePacket(payload []byte, serverToClient bool) {
+	// Always run the passive parser: it counts processed packets and emits
+	// unencrypted events. Encrypted events are handled by the MITM proxy path
+	// below (when available) so they are not double-broadcast.
 	if app.photonParser.ReceivePacket(payload) {
 		app.packetsProcessed.Add(1)
+	}
+
+	// Feed captured traffic into the MITM proxy for AES decryption and
+	// player-position extraction. This works without --mitm-inpath: the
+	// proxy decrypts in place and emits decrypted events (positions in
+	// Parameters[4]/[5]) through onEvent -> WebSocket broadcast. When in-path
+	// interception is active the proxy already owns the game client's socket
+	// and ingests packets itself, so captured copies are not fed again (that
+	// would duplicate broadcasts).
+	if app.mitmProxy != nil && !app.mitmInPath {
+		dir := mitm.DirClientToServer
+		if serverToClient {
+			dir = mitm.DirServerToClient
+		}
+		app.mitmProxy.IngestCapturePacket(payload, dir)
 	}
 }
 

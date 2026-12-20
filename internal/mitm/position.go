@@ -141,9 +141,9 @@ var ErrEncryptedTooShort = errors.New("encrypted float too short")
 
 // DecryptEventPositions processes a deserialized Photon event and injects
 // decrypted player positions into event.Parameters[4] (posX) and [5] (posY)
-// for Move events (code 3), when the XorCode is known. For non-player move
-// events (mobs/resources) the positions are already plaintext and are left
-// untouched.
+// for Move events (code 3) and NewCharacter spawn events (code 29), when
+// the XorCode is known. For non-player move events (mobs/resources) the
+// positions are already plaintext and are left untouched.
 //
 // This mirrors photon.PostProcessEvent but operates on already-decrypted
 // events coming through the MITM proxy.
@@ -151,17 +151,24 @@ func (p *PositionDecrypter) DecryptEventPositions(event *photon.EventData) {
 	if event == nil || p.xorCode == nil {
 		return
 	}
-	if event.Code != eventcodes.Move {
-		return
+	switch event.Code {
+	case eventcodes.Move:
+		raw, ok := event.Parameters[1].(photon.ByteArray)
+		if !ok || len(raw) < 17 || raw[0] != 3 {
+			return
+		}
+		x, y, ok := p.DecryptMovePosition(raw)
+		if !ok {
+			return
+		}
+		event.Parameters[4] = x
+		event.Parameters[5] = y
+	case eventcodes.NewCharacter:
+		x, y, ok := p.DecryptNewCharacterPosition(event.Parameters)
+		if !ok {
+			return
+		}
+		event.Parameters[4] = x
+		event.Parameters[5] = y
 	}
-	raw, ok := event.Parameters[1].(photon.ByteArray)
-	if !ok || len(raw) < 17 || raw[0] != 3 {
-		return
-	}
-	x, y, ok := p.DecryptMovePosition(raw)
-	if !ok {
-		return
-	}
-	event.Parameters[4] = x
-	event.Parameters[5] = y
 }
