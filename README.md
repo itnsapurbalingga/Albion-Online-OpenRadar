@@ -274,7 +274,7 @@ internet.
 
 | Version                                            | Headline                                                             |
 |----------------------------------------------------|----------------------------------------------------------------------|
-| [v2.4.2-dev](docs/releases/RELEASE_2.4.2-dev.md) | MITM DH key-sharing fix stops reconnect loop/packet flood |
+| [v2.4.1-dev](docs/releases/RELEASE_2.4.1-dev.md) | MITM DH key-sharing fix; in-path toggle and outside-city players |
 | [v2.3.0](docs/releases/RELEASE_2.3.0.md)           | Dragonfire and 12 October fixes, backend alert sound, new settings   |
 | [v2.2.3](docs/releases/RELEASE_2.2.3.md)           | Fresh game data on upgrade, equipment ids, alert gate                |
 | [v2.2.2](docs/releases/RELEASE_2.2.2.md)           | 2026-06-29 patch resync: event codes and mob table                   |
