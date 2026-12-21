@@ -237,7 +237,7 @@
                         <i data-lucide="zap" class="w-4 h-4"></i>
                         Network traffic
                     </h3>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
                         <label class="flex items-center gap-2 p-2 rounded-lg bg-base-300 cursor-pointer group hover:bg-base-300/70 transition-colors">
                             <input type="checkbox" data-setting="settingDebugWsCoalescing" aria-labelledby="label-settingDebugWsCoalescing" class="toggle toggle-primary toggle-sm">
                             <span id="label-settingDebugWsCoalescing" data-setting-label="settingDebugWsCoalescing" class="text-base-content/80 text-xs group-hover:text-base-content">Merge entity updates per frame</span>
@@ -250,6 +250,14 @@
                             <span id="label-settingDebugPcapRecording" data-setting-label="settingDebugPcapRecording" class="text-base-content/80 text-xs group-hover:text-base-content">Record Network Capture (pcap)</span>
                             <div class="tooltip" data-setting-tip="settingDebugPcapRecording" data-tip="Records UDP 5056 traffic to logs/captures/, one file per interface. PC-only setting.">
                                 <span tabindex="0" role="img" aria-label="Records UDP 5056 traffic to logs/captures/, one file per interface. PC-only setting." class="block"><i data-lucide="info" class="w-3 h-3 opacity-50"></i></span>
+                            </div>
+                            {{if not .IsHost}}<span class="text-xs text-base-content/50">Only the PC running the radar can change this.</span>{{end}}
+                        </label>
+                        <label class="flex items-center gap-2 p-2 rounded-lg bg-base-300 cursor-pointer group hover:bg-base-300/70 transition-colors">
+                            <input type="checkbox" aria-labelledby="label-settingDebugMitmInPath" data-setting="settingDebugMitmInPath" class="toggle toggle-primary toggle-sm"{{if not .IsHost}} disabled{{end}}>
+                            <span id="label-settingDebugMitmInPath" data-setting-label="settingDebugMitmInPath" class="text-base-content/80 text-xs group-hover:text-base-content">MITM In-Path Mode</span>
+                            <div class="tooltip" data-setting-tip="settingDebugMitmInPath" data-tip="MITM proxy intercepts game client-server traffic for position decryption. When disabled, passive capture reads packets only without forwarding, keeping the game connection stable.">
+                                <span tabindex="0" role="img" aria-label="MITM proxy intercepts game client-server traffic for position decryption. When disabled, passive capture reads packets only without forwarding, keeping the game connection stable." class="block"><i data-lucide="info" class="w-3 h-3 opacity-50"></i></span>
                             </div>
                             {{if not .IsHost}}<span class="text-xs text-base-content/50">Only the PC running the radar can change this.</span>{{end}}
                         </label>

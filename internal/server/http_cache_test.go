@@ -430,7 +430,7 @@ func TestStaticAssetsAlwaysRevalidate(t *testing.T) {
 func TestNewHTTPServerDevSharesApplyMuAcrossAPIs(t *testing.T) {
 	log := logger.New(t.TempDir(), false)
 	t.Cleanup(func() { log.Stop() })
-	s, err := NewHTTPServerDev(0, testAppDir, nil, log, "dev", "", &fakeManager{}, nil, nil, "")
+	s, err := NewHTTPServerDev(0, testAppDir, nil, log, "dev", "", &fakeManager{}, nil, nil, "", &testMITMController{})
 	if err != nil {
 		t.Fatalf("NewHTTPServerDev: %v", err)
 	}
@@ -438,3 +438,13 @@ func TestNewHTTPServerDevSharesApplyMuAcrossAPIs(t *testing.T) {
 		t.Error("network and settings handlers must share one applyMu")
 	}
 }
+
+// testMITMController is a stub MITMController for tests.
+type testMITMController struct {
+	enabled bool
+	inPath  bool
+}
+
+func (t *testMITMController) MITMEnabled() bool  { return t.enabled }
+func (t *testMITMController) MITMInPath() bool   { return t.inPath }
+func (t *testMITMController) SetMITMInPath(v bool) { t.inPath = v }

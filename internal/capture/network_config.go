@@ -35,6 +35,14 @@ type Config struct {
 	// default"; an explicit true/false is a user choice that overrides the
 	// build default across restarts.
 	MITMEnabled *bool `json:"mitmEnabled,omitempty"`
+	// MITMInPath controls whether the MITM proxy intercepts traffic inline
+	// (client redirected through proxy to game server). When false, the proxy
+	// runs in passive capture mode only: it reads captured packets, decrypts
+	// player positions, and broadcasts them via WebSocket, but never forwards
+	// packets to or from the game server. This keeps the game connection
+	// stable at the cost of not being able to decrypt positions when capture
+	// doesn't see the handshake.
+	MITMInPath *bool `json:"mitmInPath,omitempty"`
 }
 
 func ReadConfig(appDir string) (Config, error) {

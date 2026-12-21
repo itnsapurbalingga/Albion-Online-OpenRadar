@@ -115,6 +115,7 @@ const TABLE = [
     ['settingLogToServer', 'settingLogToServer', 'keep'],
     ['settingServerLogsEnabled', null, 'backend'],
     ['settingPcapRecording', null, 'backend'],
+    ['settingDebugMitmInPath', null, 'backend'],
     ['settingWsCoalescing', 'settingDebugWsCoalescing', 'rename'],
     ['settingWsThrottling', null, 'remove'],
     [null, 'settingUiRadarSettingsOpen', 'new'],

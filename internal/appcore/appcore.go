@@ -205,6 +205,9 @@ func New(parentCtx context.Context, cfg Config, manager *capture.Manager, allIfa
 	}
 	app.mitmEnabled = mitmEnabled
 	app.mitmInPath = cfg.MITMInPath
+	if persisted.MITMInPath != nil {
+		app.mitmInPath = *persisted.MITMInPath
+	}
 
 	// Create the MITM proxy whenever enabled. In-path interception (client
 	// redirected to the proxy socket, forwarding to the game server) is active
@@ -250,6 +253,40 @@ func (app *App) SetMITMEnabled(v bool) {
 		c.MITMEnabled = &v
 	}); err != nil {
 		logger.PrintWarn("MITM", "could not persist MITM enabled=%v: %v", v, err)
+	}
+	if v {
+		app.startMITMInPath()
+	} else {
+		app.stopMITMProxy()
+	}
+}
+
+// MITMInPath reports whether the MITM proxy is intercepting traffic inline
+// (forwarding between client and game server) or running in passive capture
+// mode only (reading packets, decrypting positions, no forwarding).
+func (app *App) MITMInPath() bool {
+	app.mitmMu.Lock()
+	defer app.mitmMu.Unlock()
+	return app.mitmInPath
+}
+
+// SetMITMInPath enables or disables in-path interception at runtime.
+// When enabled and a server address is configured, the proxy starts binding
+// to its UDP listen address and forwarding traffic between the game client
+// and the game server. When disabled, the proxy stays in passive capture
+// mode: it reads captured packets, decrypts player positions, and broadcasts
+// them via WebSocket, but never forwards packets to or from the game server,
+// keeping the game connection stable.
+//
+// The choice is persisted to network.json so it survives restarts.
+func (app *App) SetMITMInPath(v bool) {
+	app.mitmMu.Lock()
+	app.mitmInPath = v
+	app.mitmMu.Unlock()
+	if err := capture.MutateConfig(app.cfg.AppDir, func(c *capture.Config) {
+		c.MITMInPath = &v
+	}); err != nil {
+		logger.PrintWarn("MITM", "could not persist MITM inPath=%v: %v", v, err)
 	}
 	if v {
 		app.startMITMInPath()
@@ -329,7 +366,7 @@ func (app *App) createHTTPServer(allIfaces []capture.NetworkInterface, wsHandler
 	var err error
 	if cfg.DevMode {
 		logger.PrintInfo("MODE", "Development mode: reading files from disk")
-		hs, err = server.NewHTTPServerDev(cfg.Port, cfg.DevAssetsDir, wsHandler, log, cfg.Version, cfg.BuildTime, app.captureManager, allIfaces, app.recorder, cfg.CaptureDir)
+		hs, err = server.NewHTTPServerDev(cfg.Port, cfg.DevAssetsDir, wsHandler, log, cfg.Version, cfg.BuildTime, app.captureManager, allIfaces, app.recorder, cfg.CaptureDir, app)
 	} else {
 		logger.PrintInfo("MODE", "Production mode: using embedded assets")
 		hs, err = server.NewHTTPServer(
@@ -349,6 +386,7 @@ func (app *App) createHTTPServer(allIfaces []capture.NetworkInterface, wsHandler
 			cfg.AppDir,
 			app.recorder,
 			cfg.CaptureDir,
+			app,
 		)
 	}
 	if err != nil {

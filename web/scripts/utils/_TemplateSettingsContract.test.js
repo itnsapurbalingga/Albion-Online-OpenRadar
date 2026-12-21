@@ -42,6 +42,7 @@ const LABELS = {
     settingLogToServer: 'Save browser logs',
     settingDebugBackendLogs: 'Save backend logs',
     settingDebugWsCoalescing: 'Merge entity updates per frame',
+    settingDebugMitmInPath: 'MITM In-Path Mode',
 };
 
 const NOT_DETECTED = 'Not detected yet: no mob is classified as this type today.';
@@ -76,6 +77,7 @@ const TOOLTIPS = {
     settingDebugWsCoalescing: 'Keeps only the latest move, health and regen update per entity each frame.',
     settingDebugBackendLogs: 'Logs one line per game event to logs/sessions/. Only changeable on the radar PC.',
     settingDebugPcapRecording: 'Records UDP 5056 traffic to logs/captures/, one file per interface. PC-only setting.',
+    settingDebugMitmInPath: 'MITM proxy intercepts game client-server traffic for position decryption. When disabled, passive capture reads packets only without forwarding, keeping the game connection stable.',
     settingLogToServer: 'Saves filtered entries on the radar PC in logs/debug/. Errors are also copied to logs/errors/.',
     settingLogLevel: 'The lowest level shown, though DEBUG and INFO also need their category on. OFF disables all logging.',
     ...Object.fromEntries(SETTINGS.filter(entry => entry.key.startsWith('settingLogCategory')).map(entry => [entry.key, CATEGORY_TIP])),
@@ -498,7 +500,7 @@ describe('settings control tile contract', () => {
             'settingMistsWispCages', 'settingMistsWisps', 'settingMistsKnightfallAbbey', 'settingLogToConsole', 'settingLogToServer',
             'settingDebugEnemiesUnidentified', 'settingDebugEnemiesTypeId', 'settingDebugEnemiesTier', 'settingDebugEnemiesName',
             'settingDebugEnemiesCategoryBadge', 'settingDebugResourcesTypeId', 'settingDebugResourcesDbName', 'settingDebugPlayersIds',
-            'settingDebugMistsWispIds', 'settingDebugWsCoalescing', 'settingDebugPcapRecording', 'settingDebugBackendLogs'],
+            'settingDebugMistsWispIds', 'settingDebugWsCoalescing', 'settingDebugPcapRecording', 'settingDebugBackendLogs', 'settingDebugMitmInPath'],
         checkbox: ['settingPlayersPassive', 'settingPlayersFaction', 'settingPlayersHostile', 'settingEnemiesNormal',
             'settingEnemiesChampion', 'settingEnemiesMiniBoss', 'settingEnemiesBoss', 'settingEnemiesMistsCrystalSpider',
             'settingEnemiesMistsFairyDragon', 'settingEnemiesMistsVeilWeaver', 'settingEnemiesMistsGriffin',

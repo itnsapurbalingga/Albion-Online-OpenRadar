@@ -40,6 +40,7 @@ type HTTPServer struct {
 	networkAPI  *NetworkAPI
 	settingsAPI *SettingsAPI
 	alertAPI    *AlertAPI
+	mitmAPI     *MITMAPI
 	applyMu     sync.Mutex
 	// serverMu guards s.server, which is written by Start() on a background
 	// goroutine and read by Shutdown() (possibly concurrently during teardown).
@@ -79,6 +80,7 @@ func NewHTTPServer(
 	appDir string,
 	recorder Recorder,
 	captureDir string,
+	mitm MITMController,
 ) (*HTTPServer, error) {
 	// Extract subdirectories from embed.FS (they include the folder path)
 	imagesFS, err := fs.Sub(images, "web/images")
@@ -128,6 +130,7 @@ func NewHTTPServer(
 	}
 	s.settingsAPI = NewSettingsAPI(appDir, log, recorder, captureDir, &s.applyMu)
 	s.alertAPI = NewAlertAPI(newAlertPlayer(s.sounds))
+	s.mitmAPI = NewMITMAPI(mitm)
 	s.setupRoutes()
 	return s, nil
 }
@@ -144,6 +147,7 @@ func NewHTTPServerDev(
 	allInterfaces []capture.NetworkInterface,
 	recorder Recorder,
 	captureDir string,
+	mitm MITMController,
 ) (*HTTPServer, error) {
 	// Initialize template engine in dev mode (hot reload)
 	tmplDir := appDir + "/internal/templates"
@@ -173,6 +177,7 @@ func NewHTTPServerDev(
 	}
 	s.settingsAPI = NewSettingsAPI(appDir, log, recorder, captureDir, &s.applyMu)
 	s.alertAPI = NewAlertAPI(newAlertPlayer(s.sounds))
+	s.mitmAPI = NewMITMAPI(mitm)
 	s.setupRoutes()
 	return s, nil
 }
@@ -224,6 +229,9 @@ func (s *HTTPServer) setupRoutes() {
 	}
 	if s.networkAPI != nil {
 		s.networkAPI.Register(apiMux)
+	}
+	if s.mitmAPI != nil {
+		s.mitmAPI.Register(apiMux)
 	}
 	s.mux.Handle("/api/", noStore(apiMux))
 }

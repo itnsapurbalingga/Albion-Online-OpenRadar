@@ -1,6 +1,7 @@
 import settingsSync from './SettingsSync.js';
 import {buildDebugExport, resetAllSettings} from './SettingControls.js';
 import {BackendLoggingToggles} from './BackendLoggingToggles.js';
+import {MITMToggles} from './MITMToggles.js';
 import {NetworkSettingsHandler} from '../handlers/NetworkSettingsHandler.js';
 
 async function downloadDebugExport() {
@@ -34,6 +35,11 @@ export async function initSettingsPage({root, signal}) {
         const backendToggles = new BackendLoggingToggles(hostContainer);
         signal.addEventListener('abort', () => backendToggles.destroy(), {once: true});
         await backendToggles.load();
+        if (signal.aborted) return;
+
+        const mitmToggles = new MITMToggles(hostContainer);
+        signal.addEventListener('abort', () => mitmToggles.destroy(), {once: true});
+        await mitmToggles.load();
         if (signal.aborted) return;
     }
 
