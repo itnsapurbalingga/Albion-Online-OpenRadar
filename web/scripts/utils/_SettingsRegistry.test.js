@@ -253,7 +253,7 @@ describe('SettingsRegistry', () => {
             settingRadarClusterMinSize: [2, 10, 1],
             settingEnemiesMinHealth: [100, 1000000, 100],
             settingPlayersMaxDisplayed: [1, 100, 1],
-            settingPlayersNearbyRadius: [10, 2000, 10],
+            settingPlayersNearbyRadius: [0, 2000, 10],
             settingAlertSoundVolume: [0, 1, 0.05],
             settingAlertSoundCooldown: [0, 3000, 100],
         };

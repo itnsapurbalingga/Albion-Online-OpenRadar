@@ -89,6 +89,7 @@ export class PlayersHandler {
         this.playersList = [];
         this.trails = new Map();
         this.localPlayer = new Player();
+        this.localPlayerId = null; // tracked once we can match the local player in playersList
         this.lastFlashAt = 0;
         this.FLASH_DURATION_MS = 300;
         this.lastThreatSoundAt = -Infinity;
@@ -280,6 +281,16 @@ export class PlayersHandler {
     updateLocalPlayerPosition(posX, posY) {
         this.localPlayer.posX = posX;
         this.localPlayer.posY = posY;
+
+        // Try to match the local player against an entry in playersList so we can
+        // use their continuously-updated position (from Move events) for distance
+        // calculations instead of the stale join-time position.
+        if (this.localPlayerId === null) {
+            const match = this.playersList.find(p =>
+                p.posX === posX && p.posY === posY
+            );
+            if (match) this.localPlayerId = match.id;
+        }
     }
 
     updatePlayerPosition(id, posX, posY) {
@@ -443,8 +454,19 @@ export class PlayersHandler {
         const nearbyRadius = settingsSync.getNumber('settingPlayersNearbyRadius');
 
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
-        const localX = this.localPlayer.posX;
-        const localY = this.localPlayer.posY;
+
+        // Use the local player's continuously-updated position from playersList
+        // (updated on every Move event) instead of the stale join-time position
+        // stored in this.localPlayer.
+        let localX = this.localPlayer.posX;
+        let localY = this.localPlayer.posY;
+        if (this.localPlayerId !== null) {
+            const lp = this.playersList.find(p => p.id === this.localPlayerId);
+            if (lp) {
+                localX = lp.posX;
+                localY = lp.posY;
+            }
+        }
 
         const dx = (x, y) => Math.sqrt((x - localX) ** 2 + (y - localY) ** 2);
 
