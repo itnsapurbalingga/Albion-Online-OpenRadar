@@ -482,3 +482,108 @@ func TestFindByteArrayParam(t *testing.T) {
 	// Wrong size: not found.
 	require.Nil(t, findByteArrayParam(params, 8))
 }
+
+// TestSessionsShareDHKeyAcrossDirections verifies that both Direction
+// sessions for the same remote address share a single DH key pair, regardless
+// of which direction is created first. Independent keys per direction cause the
+// client and server to encrypt with mismatched shared secrets, which breaks
+// decryption on both sides and tears down the game connection (reconnect /
+// packet flood).
+func TestSessionsShareDHKeyAcrossDirections(t *testing.T) {
+	t.Run("client-first", func(t *testing.T) {
+		assertSharedDHKeyAcrossDirections(t, DirClientToServer, DirServerToClient)
+	})
+	t.Run("server-first", func(t *testing.T) {
+		assertSharedDHKeyAcrossDirections(t, DirServerToClient, DirClientToServer)
+	})
+}
+
+// assertSharedDHKeyAcrossDirections creates both Direction sessions for one
+// remote address in the given order and checks they share one DH key pair.
+func assertSharedDHKeyAcrossDirections(t *testing.T, first, second Direction) {
+	t.Helper()
+
+	dh, err := NewDH(DefaultConfig().DHPPrimeHex, DefaultConfig().DHGenerator)
+	require.NoError(t, err)
+
+	p := &proxy{
+		dh:           dh,
+		sessions:     make(map[sessionKey]*session),
+		posDecrypter: NewPositionDecrypter(),
+	}
+
+	addr := "127.0.0.1:12345"
+	firstSess := p.getOrCreateSessionDir(addr, first)
+	secondSess := p.getOrCreateSessionDir(addr, second)
+
+	require.NotNil(t, firstSess.privateKey, "first session must generate a DH key pair")
+	require.NotNil(t, secondSess.privateKey, "second session must reuse the DH key pair")
+	require.Equal(t, firstSess.privateKey, secondSess.privateKey, "both directions must share one DH private key")
+	require.Equal(t, firstSess.publicKey, secondSess.publicKey, "both directions must share one DH public key")
+}
+
+// TestCrossDirectionDecrypt verifies that, with a shared DH key, each
+// Direction's session can decrypt traffic encrypted by the peer using the
+// peer-proxy shared secret (the real MITM handshake both ways).
+func TestCrossDirectionDecrypt(t *testing.T) {
+	dh, err := NewDH(DefaultConfig().DHPPrimeHex, DefaultConfig().DHGenerator)
+	require.NoError(t, err)
+
+	p := &proxy{
+		dh:           dh,
+		sessions:     make(map[sessionKey]*session),
+		posDecrypter: NewPositionDecrypter(),
+	}
+	addr := "127.0.0.1:12345"
+
+	c2s := p.getOrCreateSessionDir(addr, DirClientToServer)
+	s2c := p.getOrCreateSessionDir(addr, DirServerToClient)
+	require.Equal(t, c2s.privateKey, s2c.privateKey)
+	proxyPub := c2s.publicKey
+
+	// Simulate the full MITM handshake both ways (as interceptDHKeys does):
+	// client's public key observed on client->server, server's on server->client.
+	clientPriv, err := dh.PrivateKey()
+	require.NoError(t, err)
+	clientPub := dh.PublicKey(clientPriv)
+	serverPriv, err := dh.PrivateKey()
+	require.NoError(t, err)
+	serverPub := dh.PublicKey(serverPriv)
+
+	// Client->server interception: c2s gets decrypt key from clientPub, s2c gets
+	// encrypt key from the same bytes.
+	require.NoError(t, c2s.setPeerPublic(clientPub.Bytes()))
+	require.NoError(t, s2c.setRemotePublic(clientPub.Bytes()))
+	// Server->client interception: s2c gets decrypt key from serverPub, c2s gets
+	// encrypt key from the same bytes.
+	require.NoError(t, s2c.setPeerPublic(serverPub.Bytes()))
+	require.NoError(t, c2s.setRemotePublic(serverPub.Bytes()))
+
+	// Both sessions must now be ready (decrypt + encrypt keys established).
+	require.True(t, c2s.IsReady())
+	require.True(t, s2c.IsReady())
+
+	// --- Client encrypts client->server with the client-proxy shared secret. ---
+	clientShared := dh.SharedSecretBytes(new(big.Int).SetBytes(proxyPub), clientPriv)
+	clientCrypto, err := NewPhotonCrypto(clientShared)
+	require.NoError(t, err)
+	clientPayload := []byte("client move event")
+	clientCiphertext, err := clientCrypto.Encrypt(clientPayload)
+	require.NoError(t, err)
+
+	decrypted, err := c2s.decryptPayload(clientCiphertext)
+	require.NoError(t, err)
+	require.Equal(t, clientPayload, decrypted)
+
+	// --- Server encrypts server->client with the server-proxy shared secret. ---
+	serverShared := dh.SharedSecretBytes(new(big.Int).SetBytes(proxyPub), serverPriv)
+	serverCrypto, err := NewPhotonCrypto(serverShared)
+	require.NoError(t, err)
+	serverPayload := []byte("server position event")
+	serverCiphertext, err := serverCrypto.Encrypt(serverPayload)
+	require.NoError(t, err)
+
+	decrypted, err = s2c.decryptPayload(serverCiphertext)
+	require.NoError(t, err)
+	require.Equal(t, serverPayload, decrypted)
+}

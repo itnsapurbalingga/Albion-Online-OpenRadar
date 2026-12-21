@@ -789,9 +789,24 @@ func (p *proxy) removeFlow(addr *net.UDPAddr) {
 	p.flowsMu.Unlock()
 }
 
+// oppositeDir returns the reverse Direction.
+func oppositeDir(dir Direction) Direction {
+	if dir == DirClientToServer {
+		return DirServerToClient
+	}
+	return DirClientToServer
+}
+
 // getOrCreateSessionDir returns the session for a remote address and
 // Direction, creating it if needed and starting the DH exchange
 // synchronously so the public key is immediately available.
+//
+// Both Directions share one DH key pair. The Albion client and server each
+// establish a shared secret with the proxy using the same proxy public key;
+// if the two Directions used independent keys, the client and server would
+// encrypt with mismatched keys, the proxy could not decrypt either direction,
+// and the game connection would break (the client reconnects, producing a
+// packet flood).
 func (p *proxy) getOrCreateSessionDir(addr string, dir Direction) *session {
 	p.sessionsMu.Lock()
 	defer p.sessionsMu.Unlock()
@@ -801,10 +816,15 @@ func (p *proxy) getOrCreateSessionDir(addr string, dir Direction) *session {
 	}
 	sess := newSession(p.dh, dir, p.posDecrypter)
 	p.sessions[k] = sess
-	// Generate the DH key pair synchronously so the public key is available
-	// immediately for interception.
-	if _, err := sess.startDH(); err != nil && p.onError != nil {
-		p.onError(err)
+	// Reuse the opposite Direction's key pair when one exists so both sides
+	// of the proxy share a single DH key; otherwise generate a fresh pair.
+	if opp, ok := p.sessions[sessionKey{addr: addr, dir: oppositeDir(dir)}]; ok && opp.privateKey != nil {
+		sess.privateKey = new(big.Int).Set(opp.privateKey)
+		sess.publicKey = append([]byte{}, opp.publicKey...)
+	} else if _, err := sess.startDH(); err != nil {
+		if p.onError != nil {
+			p.onError(err)
+		}
 	}
 	return sess
 }
