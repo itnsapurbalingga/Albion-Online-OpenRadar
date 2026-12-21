@@ -445,6 +445,6 @@ type testMITMController struct {
 	inPath  bool
 }
 
-func (t *testMITMController) MITMEnabled() bool  { return t.enabled }
-func (t *testMITMController) MITMInPath() bool   { return t.inPath }
+func (t *testMITMController) MITMEnabled() bool    { return t.enabled }
+func (t *testMITMController) MITMInPath() bool     { return t.inPath }
 func (t *testMITMController) SetMITMInPath(v bool) { t.inPath = v }
