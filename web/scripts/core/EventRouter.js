@@ -7,17 +7,14 @@ import {CATEGORIES} from '../constants/LoggerConstants.js';
 import zonesDatabase from '../data/ZonesDatabase.js';
 import {syncClock, ticksToMs} from '../handlers/TreasuresHandler.js';
 
-function syncMapIsBZ() {
-    if (!map) return;
-    map.isBZ = zonesDatabase.isBlackZone(map.id);
-}
-
 const MIST_CHOICE_TTL_MS = 30000;
 let pendingMistChoice = null;
+let isWorldMapOpen = false;
+let isZoneFromMap = false;
+let seenInUnknownZone = [];
 
-// Sanctuary chain tracking
-const MIST_CHAIN_TTL_MS = 30 * 60 * 1000;
-let lastActiveMistOverride = null;
+const PVP_TYPE_BY_WISP_COLOR = {YELLOW: 'yellow', BLACK: 'black'};
+const PVP_TYPE_BY_MIST_TIER = {5: 'yellow', 8: 'black'};
 
 function isSanctuaryId(mapId) {
     return typeof mapId === 'string' && mapId.startsWith('@MISTSDUNGEON@');
@@ -29,6 +26,10 @@ function isPlainMistId(mapId) {
 
 function isRandomDungeonId(mapId) {
     return typeof mapId === 'string' && mapId.startsWith('@RANDOMDUNGEON@');
+}
+
+function isMistOrDungeonId(mapId) {
+    return isPlainMistId(mapId) || isSanctuaryId(mapId) || isRandomDungeonId(mapId);
 }
 
 // Local player position (relative coords)
@@ -60,34 +61,13 @@ function persistMapToSession() {
             mapId: map.id,
             hX: map.hX,
             hY: map.hY,
-            isBZ: map.isBZ,
-            mistClosesAt: map.mistClosesAt,
             instanceZone: zonesDatabase.instances.get(map.id),
+            overrides: [...zonesDatabase.overrides],
+            mists: [...zonesDatabase.mists],
             timestamp: Date.now()
         }));
     } catch (e) {
         window.logger?.warn(CATEGORIES.MAP, 'SessionStorageFailed', {error: e?.message});
-    }
-}
-
-function persistMistOverride(mistMapId, originZoneId, pvpType) {
-    try {
-        sessionStorage.setItem('activeMistOverride', JSON.stringify({
-            mistMapId,
-            originZoneId,
-            pvpType,
-            timestamp: Date.now()
-        }));
-    } catch (e) {
-        window.logger?.warn(CATEGORIES.MAP, 'MistOverridePersistFailed', {error: e?.message});
-    }
-}
-
-function clearMistOverridePersistence() {
-    try {
-        sessionStorage.removeItem('activeMistOverride');
-    } catch (e) {
-        window.logger?.warn(CATEGORIES.MAP, 'MistOverrideClearFailed', {error: e?.message});
     }
 }
 
@@ -99,69 +79,113 @@ function consumePendingMistChoice() {
     return choice;
 }
 
+function setZone(zoneId) {
+    map.id = zoneId;
+    window.currentMapId = zoneId;
+    radarRenderer?.setMap?.(map);
+    persistMapToSession();
+}
+
+function learnMistOrigin(zoneId) {
+    const {originZoneId, pvpType} = zonesDatabase.getZone(map.id) ?? {};
+    if (originZoneId && pvpType !== 'unknown') return;
+    zonesDatabase.setMistOverride(map.id, zoneId, zonesDatabase.isSafeZone(zoneId) ? pvpType : undefined);
+}
+
+function learnMistPvpType(pvpType) {
+    if (zonesDatabase.getPvpType(map.id) !== 'unknown') return;
+    zonesDatabase.setMistOverride(map.id, zonesDatabase.getZone(map.id)?.originZoneId, pvpType);
+}
+
 function applyMapChange(newMapId, logEvent, extraLogFields = {}) {
     const previousMapId = map.id;
-    map.id = newMapId;
-    map.mistClosesAt = null;
-    window.currentMapId = map.id;
+    const wasZoneFromMap = isZoneFromMap;
+    isZoneFromMap = false;
 
-    // A random dungeon takes the PvP type of the place it was entered from, like a Mist
-    if (isPlainMistId(newMapId) || isRandomDungeonId(newMapId)) {
+    if (isMistOrDungeonId(newMapId)) {
         const choice = isPlainMistId(newMapId) ? consumePendingMistChoice() : null;
         let forcedPvpType = choice ? (choice.lethal ? 'black' : 'yellow') : undefined;
         let originId;
 
-        if (isSanctuaryId(previousMapId)) {
-            if (lastActiveMistOverride
-                && (Date.now() - lastActiveMistOverride.ts) <= MIST_CHAIN_TTL_MS) {
-                originId = lastActiveMistOverride.originZoneId;
-                if (!forcedPvpType) {
-                    forcedPvpType = lastActiveMistOverride.pvpType;
-                }
-            }
-        } else if (isPlainMistId(previousMapId) || isRandomDungeonId(previousMapId)) {
-            const prevOverride = zonesDatabase.getZone(previousMapId);
-            if (prevOverride && typeof prevOverride.originZoneId === 'string') {
-                originId = prevOverride.originZoneId;
-                if (!forcedPvpType) {
-                    forcedPvpType = prevOverride.pvpType;
-                }
-            }
-        } else {
-            originId = typeof previousMapId === 'string' ? previousMapId : null;
+        if (isMistOrDungeonId(previousMapId)) {
+            const previous = zonesDatabase.getZone(previousMapId);
+            originId = previous?.originZoneId;
+            forcedPvpType ??= previous?.pvpType;
+        } else if (!wasZoneFromMap || isRandomDungeonId(newMapId)) {
+            originId = previousMapId;
         }
 
-        if (originId && zonesDatabase.setMistOverride(newMapId, originId, forcedPvpType)) {
-            const resolved = zonesDatabase.getZone(newMapId);
-            lastActiveMistOverride = {
-                mistMapId: newMapId,
-                originZoneId: originId,
-                pvpType: resolved.pvpType,
-                ts: Date.now(),
-            };
-            persistMistOverride(newMapId, originId, resolved.pvpType);
-        }
-    } else if (isSanctuaryId(newMapId)) {
-        if (lastActiveMistOverride
-            && (Date.now() - lastActiveMistOverride.ts) <= MIST_CHAIN_TTL_MS) {
-            zonesDatabase.setMistOverride(newMapId, lastActiveMistOverride.originZoneId, lastActiveMistOverride.pvpType);
-            persistMistOverride(newMapId, lastActiveMistOverride.originZoneId, lastActiveMistOverride.pvpType);
-        }
+        zonesDatabase.setMistOverride(newMapId, originId, forcedPvpType);
     } else {
         zonesDatabase.clearAllMistOverrides();
-        clearMistOverridePersistence();
         pendingMistChoice = null;
-        lastActiveMistOverride = null;
     }
 
-    syncMapIsBZ();
-    radarRenderer?.setMap?.(map);
-    persistMapToSession();
+    setZone(newMapId);
     window.logger?.info(CATEGORIES.MAP, logEvent, {
         previousMapId,
-        newMapId: map.id,
+        newMapId,
         ...extraLogFields
     });
+}
+
+function isWorldMapOpenAfter({253: operation, 0: shownZones}, wasOpen) {
+    if (operation !== OperationCodes.SubscribeToCluster) return wasOpen;
+    return shownZones.length > 0;
+}
+
+function namesOwnZone({253: operation}, isOpen) {
+    return operation === OperationCodes.GetClusterMapInfo && !isOpen;
+}
+
+function findOwnZone(trail) {
+    let isOpen = false;
+    for (const {params} of trail) {
+        const {0: zoneId} = params;
+        if (namesOwnZone(params, isOpen)) return zoneId;
+        isOpen = isWorldMapOpenAfter(params, isOpen);
+    }
+}
+
+function learnZone(zoneId) {
+    isZoneFromMap = true;
+    setZone(zoneId);
+    window.logger?.info(CATEGORIES.MAP, 'ZoneLearnedFromItsMap', {zoneId});
+    if (!isPlainMistId(zoneId)) return;
+    seenInUnknownZone.forEach(readMist);
+    persistMapToSession();
+}
+
+function readMistTier(mistTier) {
+    if (!mistTier || zonesDatabase.mists.get(map.id)?.tier) return;
+    zonesDatabase.setMistTier(map.id, mistTier);
+}
+
+function readMistPvpType(wispName, mistTier) {
+    const wispColor = wispName?.split('_').at(-1);
+    const pvpType = PVP_TYPE_BY_WISP_COLOR[wispColor] ?? PVP_TYPE_BY_MIST_TIER[mistTier];
+    if (pvpType) learnMistPvpType(pvpType);
+}
+
+function readMistObjects(coordinates) {
+    const positions = [];
+    for (let i = 0; i < coordinates.length; i += 2) positions.push([coordinates[i], coordinates[i + 1]]);
+    zonesDatabase.addMistObjects(map.id, positions);
+}
+
+function readMist({mobTypeId, wispName, landmark, objects}) {
+    const mistTier = window.mobsDatabase?.getMobInfo(mobTypeId)?.mistTier;
+    readMistTier(mistTier);
+    readMistPvpType(wispName, mistTier);
+    if (Array.isArray(landmark)) zonesDatabase.addMistLandmark(map.id, landmark);
+    if (Array.isArray(objects)) readMistObjects(objects);
+}
+
+function readSurroundings(seen) {
+    if (map.id === -1) seenInUnknownZone.push(seen);
+    if (!isPlainMistId(map.id)) return;
+    readMist(seen);
+    persistMapToSession();
 }
 
 function decodeJoinPosition(p9) {
@@ -229,34 +253,6 @@ export function _debugGetPendingMistChoice() {
     return pendingMistChoice;
 }
 
-export function restoreMistOverrideFromSession() {
-    try {
-        const saved = sessionStorage.getItem('activeMistOverride');
-        if (!saved) return;
-        const data = JSON.parse(saved);
-        if (data && typeof data.mistMapId === 'string' && typeof data.originZoneId === 'string') {
-            zonesDatabase.setMistOverride(data.mistMapId, data.originZoneId, data.pvpType);
-            const resolved = zonesDatabase.getZone(data.mistMapId);
-            if (resolved) {
-                lastActiveMistOverride = {
-                    mistMapId: data.mistMapId,
-                    originZoneId: data.originZoneId,
-                    pvpType: resolved.pvpType,
-                    ts: Date.now(),
-                };
-            }
-            window.logger?.info(CATEGORIES.MAP, 'MistOverrideRestored', {
-                mistMapId: data.mistMapId,
-                originZoneId: data.originZoneId,
-                pvpType: data.pvpType,
-                age: Date.now() - (data.timestamp || 0)
-            });
-        }
-    } catch (e) {
-        window.logger?.warn(CATEGORIES.MAP, 'MistOverrideRestoreFailed', {error: e?.message});
-    }
-}
-
 export function restoreMapFromSession() {
     if (!map) return;
 
@@ -268,14 +264,14 @@ export function restoreMapFromSession() {
 
         if (savedMap) {
             const data = JSON.parse(savedMap);
+            zonesDatabase.overrides = new Map(data.overrides);
+            zonesDatabase.mists = new Map(data.mists);
 
             if (data.mapId !== undefined && data.mapId !== null && data.mapId !== -1) {
                 map.id = data.mapId;
                 map.hX = data.hX || 0;
                 map.hY = data.hY || 0;
-                map.mistClosesAt = data.mistClosesAt;
                 if (data.instanceZone) zonesDatabase.setInstanceZone(map.id, data.instanceZone);
-                syncMapIsBZ();
                 window.currentMapId = map.id;
 
                 window.logger?.info(CATEGORIES.MAP, 'MapRestoredFromSession', {
@@ -329,9 +325,12 @@ export function onEvent(Parameters) {
             playersHandler.handleNewPlayerEvent(id, Parameters);
             break;
 
-        case EventCodes.NewSimpleHarvestableObjectList:
+        case EventCodes.NewSimpleHarvestableObjectList: {
+            const {3: nodePositions} = Parameters;
             harvestablesHandler.newSimpleHarvestableObject(Parameters);
+            readSurroundings({objects: nodePositions});
             break;
+        }
 
         case EventCodes.NewHarvestableObject:
             harvestablesHandler.newHarvestableObject(id, Parameters);
@@ -379,6 +378,7 @@ export function onEvent(Parameters) {
             break;
 
         case EventCodes.HealthUpdates:
+            playersHandler.updatePlayerHealthBulk(Parameters);
             mobsHandler.updateMobHealthBulk(Parameters);
             break;
 
@@ -386,9 +386,19 @@ export function onEvent(Parameters) {
             playersHandler.updateItems(id, Parameters);
             break;
 
-        case EventCodes.NewMob:
+        case EventCodes.NewMob: {
+            const {1: mobTypeId, 7: position, 33: wispName} = Parameters;
             mobsHandler.NewMobEvent(Parameters);
+            readSurroundings({mobTypeId, objects: position, wispName});
             break;
+        }
+
+        case EventCodes.NewMistsWispSpawn:
+        case EventCodes.NewMistsBorderExit: {
+            const {1: landmark} = Parameters;
+            readSurroundings({landmark});
+            break;
+        }
 
         case EventCodes.Mounted:
             playersHandler.handleMountedPlayerEvent(id, Parameters);
@@ -398,9 +408,12 @@ export function onEvent(Parameters) {
             dungeonsHandler.dungeonEvent(Parameters);
             break;
 
-        case EventCodes.NewLootChest:
+        case EventCodes.NewLootChest: {
+            const {1: position} = Parameters;
             chestsHandler.addChestEvent(Parameters);
+            readSurroundings({objects: position});
             break;
+        }
 
         case EventCodes.UpdateLootChest:
             chestsHandler.updateChestEvent(Parameters);
@@ -430,19 +443,27 @@ export function onEvent(Parameters) {
             fishingHandler.fishingEnd(Parameters);
             break;
 
+        case EventCodes.NewFloatObject:
+            fishingHandler.updateFloat(Parameters);
+            break;
+
+        case EventCodes.FishingMiniGame:
+            fishingHandler.hookFish(Parameters);
+            break;
+
         case EventCodes.ChangeFlaggingFinished:
             playersHandler.updatePlayerFaction(Parameters[0], Parameters[1]);
             break;
 
         case EventCodes.MistsPlayerJoinedInfo: {
-            const newMapId = Parameters[2];
+            const {2: newMapId, 4: worldZoneId, 5: closesAt} = Parameters;
             // Event 521 [2]: where the immediate return exit leads, never the current instance.
             const inMists = isPlainMistId(map.id) || isSanctuaryId(map.id);
             if (Parameters[3] === true && typeof newMapId === 'string' && newMapId.length > 0 && !inMists) {
-                applyMapChange(newMapId, 'MistsPlayerJoinedInfo', {originCluster: Parameters[4]});
+                applyMapChange(newMapId, 'MistsPlayerJoinedInfo', {originCluster: worldZoneId});
             }
-            // Event 521 [5]: closing time of the Mist, ticks of 100 ns.
-            map.mistClosesAt = ticksToMs(Parameters[5]);
+            if (inMists) learnMistOrigin(worldZoneId);
+            zonesDatabase.setMistClosingTime(map.id, ticksToMs(closesAt));
             persistMapToSession();
             break;
         }
@@ -471,6 +492,12 @@ export function onRequest(Parameters) {
         }
     }
 
+    isWorldMapOpen = isWorldMapOpenAfter(Parameters, isWorldMapOpen);
+    const {0: namedZoneId} = Parameters;
+    if (map.id === -1 && namesOwnZone(Parameters, isWorldMapOpen)) learnZone(namedZoneId);
+
+    if (Parameters[253] === OperationCodes.FishingCast) handlers.fishingHandler.castLine(Parameters);
+
     if (Parameters[253] == OperationCodes.MistsUseStaticEntrance && Parameters[1] == 8) {
         pendingMistChoice = {
             ts: Date.now(),
@@ -493,20 +520,40 @@ export function onResponse(Parameters, clearHandlersCallback) {
     }
 }
 
+function forgetZone(clearHandlersCallback) {
+    if (map.id === -1) return;
+    window.logger?.info(CATEGORIES.MAP, 'ZoneForgotten', {previousMapId: map.id});
+    setZone(-1);
+    clearHandlersCallback();
+}
+
+function followZoneTrail(trail, clearHandlersCallback) {
+    isWorldMapOpen = false;
+    seenInUnknownZone = [];
+    const lastEntry = trail.findLastIndex(({params: {253: operation, 8: zoneId}}) => operation === OperationCodes.Join && zoneId === map.id);
+    const isEntrySeen = lastEntry !== -1;
+    isZoneFromMap = !isEntrySeen && findOwnZone(trail) === map.id;
+    if (!isEntrySeen && !isZoneFromMap) forgetZone(clearHandlersCallback);
+    for (const {code, params} of trail.slice(lastEntry + 1)) route(code, params, clearHandlersCallback);
+}
+
+const ROUTES = {request: onRequest, event: onEvent, response: onResponse, zoneTrail: followZoneTrail};
+
+export function route(messageType, params, clearHandlersCallback) {
+    ROUTES[messageType](params, clearHandlersCallback);
+}
+
 export function reset() {
     lpX = 0.0;
     lpY = 0.0;
     window.lpX = 0;
     window.lpY = 0;
     pendingMistChoice = null;
-    lastActiveMistOverride = null;
+    isWorldMapOpen = false;
+    seenInUnknownZone = [];
 
     // Clear references to prevent memory leaks
     handlers = null;
     map = null;
     radarRenderer = null;
-}
-
-export function _debugGetLastActiveMistOverride() {
-    return lastActiveMistOverride;
 }

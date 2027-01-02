@@ -56,10 +56,18 @@ func privatePeer(addr net.Addr) bool {
 	return ok && ip.Unmap().IsPrivate()
 }
 
+// maxMobilePCAPSnapLen bounds the capture length declared by an untrusted PCAP
+// stream. A manipulated global header can otherwise advertise a huge snaplen,
+// which pcapgo then uses to size per-packet allocations and crash the process.
+const maxMobilePCAPSnapLen = 65536
+
 func readPCAPStream(source io.Reader, handler PacketHandler) error {
 	reader, err := pcapgo.NewReader(source)
 	if err != nil {
 		return fmt.Errorf("read PCAP header: %w", err)
+	}
+	if snap := reader.Snaplen(); snap == 0 || snap > maxMobilePCAPSnapLen {
+		return fmt.Errorf("invalid PCAP snap length: %d (max %d)", snap, maxMobilePCAPSnapLen)
 	}
 	for {
 		data, _, err := reader.ReadPacketData()

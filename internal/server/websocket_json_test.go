@@ -12,14 +12,18 @@ import (
 	"github.com/nospy/albion-openradar/internal/photonscan"
 )
 
-func replayFixtures(t *testing.T) []any {
-	t.Helper()
-	ws := &WebSocketHandler{}
-	parser := photon.NewPhotonParser(
+func broadcastingParser(ws *WebSocketHandler) *photon.PhotonParser {
+	return photon.NewPhotonParser(
 		func(e *photon.EventData) { photon.PostProcessEvent(e); ws.BroadcastEvent(e) },
 		func(r *photon.OperationRequest) { photon.PostProcessRequest(r); ws.BroadcastRequest(r) },
 		func(r *photon.OperationResponse) { photon.PostProcessResponse(r); ws.BroadcastResponse(r) },
 	)
+}
+
+func replayFixtures(t *testing.T) []any {
+	t.Helper()
+	ws := &WebSocketHandler{}
+	parser := broadcastingParser(ws)
 	files, err := filepath.Glob(filepath.Join("..", "photon", "testdata", "*.pcap"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
@@ -69,6 +73,14 @@ func TestEncodeBatch_NilMapAndSlice_AsNull(t *testing.T) {
 	s := string(got)
 	require.Contains(t, s, `"parameters":null`)
 	require.Contains(t, s, `"0":null`)
+}
+
+func TestEncodeBatch_SingleDecimal_StaysShort_Synthetic(t *testing.T) {
+	ws := &WebSocketHandler{}
+	ws.BroadcastEvent(&photon.EventData{Code: 1, Parameters: map[byte]any{3: float32(1.2), 5: float32(3.5)}})
+	got, err := encodeBatch(ws.batchBuffer)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"batch","messages":[{"code":"event","dictionary":{"code":1,"parameters":{"3":1.2,"5":3.5}}}]}`, string(got))
 }
 
 // synthetic

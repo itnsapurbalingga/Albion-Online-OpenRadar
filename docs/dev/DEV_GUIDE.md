@@ -49,10 +49,12 @@ OpenRadar/
 |---|---|---|
 | Go | 1.27+ | go.mod pins `go 1.27`, toolchain `go1.27.5` |
 | Npcap | 1.87+ | Windows packet capture. A Windows build needs no C compiler |
-| libpcap | latest | Linux: `apt install gcc libpcap-dev` |
+| libpcap | latest | Linux: `apt install gcc libpcap-dev`; macOS: `brew install libpcap` |
 | Node.js | 26+ | CSS build, asset tools, ESLint and Vitest |
 | Docker | latest | building the binary of the other OS |
 | GNU Make, Bash | any | Git Bash on Windows |
+| Xcode | 15+ | **iOS app only:** macOS host, iOS SDK, NetworkExtension entitlement, physical iOS device (iOS 15+). |
+| Apple Developer account | paid | **iOS app only:** needed for the `com.apple.developer.networking.networkextension` entitlement and device provisioning. |
 
 On Linux the alert sound goes through PulseAudio or PipeWire, and falls back to ALSA (`libasound.so.2`). Both are looked
 up at run time, so the build needs no audio headers. With neither, the radar runs without sound.
@@ -88,7 +90,7 @@ The radar is reachable from any device on the same LAN. The header of the termin
 
 The frontend builds the WebSocket URL from `window.location`, so a phone or second laptop loading `http://<server-ip>:5001` gets a working radar without configuration. Network interfaces, backend logs and pcap recording can only be changed from the PC running the radar. Another device can open Settings, but those controls are disabled, and the server answers 403 to a request that tries anyway.
 
-The threat alert sound plays on the machine running the radar, never on the machine showing the page. `POST /api/alert/play` hands a file name and a volume to the Go process, which owns the audio device. A LAN visitor sees the preview button work and hears nothing locally. This is deliberate: a browser tab that is not in front cannot be relied on to make a sound, and the player watching the game is on the capture host. The one exception is the Android single APK: there the Go player is a stub (`internal/audio/player_android.go`) and the WebView runs on the same phone as the loopback-only server, so `AlertSound.js` detects the injected `window.OpenRadarNative` bridge and plays `/sounds/<file>` locally instead of POSTing to the backend.
+The sounds, for a threat and for a bite, play on the machine running the radar, never on the machine showing the page. `POST /api/alert/play` hands a file name and a volume to the Go process, which owns the audio device. A LAN visitor sees the preview button work and hears nothing locally. This is deliberate: a browser tab that is not in front cannot be relied on to make a sound, and the player watching the game is on the capture host. The one exception is the Android single APK: there the Go player is a stub (`internal/audio/player_android.go`) and the WebView runs on the same phone as the loopback-only server, so `AlertSound.js` detects the injected `window.OpenRadarNative` bridge and plays `/sounds/<file>` locally instead of POSTing to the backend.
 
 ## Build system
 
@@ -175,6 +177,7 @@ The manager owns an active capturer set keyed by interface name. `Reconfigure` a
 | File | Purpose |
 |---|---|
 | `packet.go` | entry point (`ReceivePacket`): Photon header, commands, reassembly of fragmented messages |
+| `received_commands.go` | the last 4096 numbered messages: the game sends one again until it is acknowledged, the radar reads it once |
 | `deserializer.go` | Protocol18 values, events, requests and responses |
 | `events.go` | post-processing: Albion code in `[252]` or `[253]`, positions of `Move` |
 | `readers.go` | readers for the number, string and compressed formats |
@@ -254,6 +257,10 @@ The handler refuses a page past 100, and drops one that holds up a send for more
 
 The game sends the zone treasure list (event 284) on zone entry and on change only. The handler keeps the last one and sends it to each page that connects later.
 
+Before that list, a page that connects gets one message of type `zoneTrail`, with the same `messages` as a batch: what led to the current zone, oldest first (`zone_trail.go`). It starts again at each ChangeCluster (41) or Join (2) response that names a zone of the world, so a Mist keeps the zone it was entered from. The page plays them in this order. When they hold the zone it shows, it plays only what came after the last time the player entered it, and keeps what it has learned there. An empty list says that the program has not seen any zone yet: the page forgets the one it had.
+
+Until the first ChangeCluster or Join response, a Mist included, the trail holds every map request (197) and every list of the world map (141). The page finds in them the first map opened with the world map closed: it is the zone of the player. The program does not choose, so a page that connects later takes the same one as a page that saw them live.
+
 ## Frontend internals
 
 ### SPA navigation
@@ -309,7 +316,7 @@ Page registration: in the page gohtml `<script>`, dynamic-import `registerBoundP
 
 Adding a setting:
 
-1. Add its row to `ROWS` and its name and tooltip to `TEXTS` in `web/scripts/utils/SettingsRegistry.js`. Type `'filter'` when it picks what the radar, the player list or the log shows (a checkbox, written by the All and Clear buttons), `'bool'` for any other choice (a switch).
+1. Add its row to `ROWS` and its name and tooltip to `TEXTS` in `web/scripts/utils/SettingsRegistry.js`. Type `'filter'` when it picks what the radar, the player list or the log shows, or what raises an alert (a checkbox, written by the All and Clear buttons), `'bool'` for any other choice (a switch).
 2. Write `<div data-row="<key>"></div>` in the page template, in a group of its kind: a group holds filters only or switches only. `SettingRows.js` builds the control, the name and the info icon, `SettingControls.js` binds them.
 3. If the radar draws something for it, add its picture or color to `LEGENDS` in `SettingLegends.js`. A test asks for one on every filter, the log areas aside. Pictures shared with the drawings live in `web/scripts/constants/RadarPictures.js`.
 4. Read it in the handler or the drawing with `settingsSync`. A test refuses a setting that no code reads.
@@ -354,7 +361,7 @@ Files by feature:
 | Static resources | `HarvestablesHandler.js` | `HarvestablesDrawing.js` |
 | Chests | `ChestsHandler.js` | `ChestsDrawing.js` |
 | Dungeons | `DungeonsHandler.js` | `DungeonsDrawing.js` |
-| Fishing | `FishingHandler.js` | `FishingDrawing.js` |
+| Fishing | `FishingHandler.js`, which also follows the own cast | `FishingDrawing.js`, with the odds of `data/FishOdds.js` |
 | Wisp cages | `WispCageHandler.js` | `WispCageDrawing.js` |
 | Mists wisps (feu follets) | `MobsHandler.mistList` (shared) | `MistsWispDrawing.js` |
 | Knightfall Abbey | `DungeonsHandler.js` | `DungeonsDrawing.js` |
@@ -441,8 +448,10 @@ make refresh-assets       # all of the above
 The zone maps in `web/images/Maps/` are committed files, no command refreshes them. One WebP per zone file, named after
 its prefix (`TNL-001.webp`), square, north down, covering the `bounds` of the zone in `zones.json`.
 
-No target refreshes the rare fish odds (`BEST_RARE` in `FishingDrawing.js`). Recompute them by hand from the
-`T<n>_FISHING_ZONE_*_BASE_*_LOOT` lists of `loot.xml` in ao-bin-dumps.
+No target refreshes the fish odds (`RARE_SHARES` and `RARES_BY_BIOME` in `web/scripts/data/FishOdds.js`). After a game
+update, compare them with the `T<n>_FISHING_ZONE_*_BASE_*_LOOT` lists of `loot.xml` in ao-bin-dumps: common fish share what
+the rares leave, over the tier of the zone and the two below. Cities, islands and the inside of a hideout have lists of
+their own (`FISHING_ZONE_*CITY_LOOT`, `_ISLAND_LOOT`, `_HIDEOUT_LOOT`), equal to tier 4 for a city and tier 2 for the others.
 
 ### Add a new HTTP API
 

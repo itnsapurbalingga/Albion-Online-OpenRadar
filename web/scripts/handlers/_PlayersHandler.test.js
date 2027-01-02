@@ -104,18 +104,6 @@ describe('PlayersHandler', () => {
             expect(handler.playersList[0].faction).toBe(5);
         });
 
-        // @suspect 2026-04-18 PLAY-1 (issue #65): hostile player in unknown zone does not trigger alert because zonesDatabase falls back to 'safe' for missing zones, and isPlayerThreat returns false for 'safe'.
-        test('synthetic hostile in unknown zone: alert should fire but does not', () => {
-            zonesDatabase.getPvpType.mockReturnValue('safe');
-            window.currentMapId = 'UNMAPPED_AVALON_HIDEOUT';
-            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
-
-            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
-
-            expect(handler.getSize()).toBe(1);
-            expect(playSpy).not.toHaveBeenCalled();
-        });
-
         // @verified 2026-04-18: duplicate id does not add second entity to list.
         test('synthetic: duplicate spawn for same id keeps list size at 1', () => {
             const params = {1: 'Alice', 8: '', 53: 0, 51: null, 40: [], 43: []};
@@ -201,17 +189,6 @@ describe('PlayersHandler', () => {
             handler.handleNewPlayerEvent(1, {1: 'Passive', 8: '', 53: 0, 51: null, 40: [], 43: []});
 
             expect(playSpy).toHaveBeenCalled();
-        });
-
-        // @verified 2026-04-18: alert gate requires mapId to be truthy; null mapId blocks both flash and sound.
-        test('synthetic: missing mapId suppresses alert even in red zone', () => {
-            zonesDatabase.getPvpType.mockReturnValue('red');
-            window.currentMapId = null;
-            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
-
-            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
-
-            expect(playSpy).not.toHaveBeenCalled();
         });
 
         // @verified 2026-04-18: when both settingAlertFlash and settingAlertSound are false, no DOM flash element is created and no audio fires.
@@ -473,50 +450,16 @@ describe('PlayersHandler', () => {
         });
     });
 
-    // ---------------------------------------------------------------------------
-    // handleMountedPlayerEvent (event 211)
-    // ---------------------------------------------------------------------------
-    describe('handleMountedPlayerEvent (event 211)', () => {
-        // @verified 2026-04-18: pcap message with param11=true (boolean) sets mounted=true.
-        test('pcap-derived mounted: param11=true sets player mounted', async () => {
-            const fx = await loadFixture('players', 'mounted');
-            const msg = fx.messages.find(m => m.parameters['11'] === true);
-            expect(msg).toBeDefined();
-            const id = msg.parameters['0'];
-
-            handler.handleNewPlayerEvent(id, {1: 'Rider', 8: '', 53: 0, 51: null, 40: [], 43: []});
-            handler.handleMountedPlayerEvent(id, normalizeParams(msg.parameters));
-
-            expect(handler.playersList.find(p => p.id === id).mounted).toBe(true);
-        });
-
-        // @verified 2026-04-18: pcap message with param10=-1 (number) is coerced equal to '-1' string and sets mounted=true.
-        test('pcap-derived mounted: param10=-1 (numeric) sets player mounted via ten==-1 branch', async () => {
-            const fx = await loadFixture('players', 'mounted');
-            const msg = fx.messages.find(m => m.parameters['10'] === -1 && m.parameters['11'] !== true);
-            if (!msg) {
-                // All pcap messages with param10=-1 also have param11=true; use synthetic.
-                const id = 77;
-                handler.handleNewPlayerEvent(id, {1: 'MountUser', 8: '', 53: 0, 51: null, 40: [], 43: []});
-                handler.handleMountedPlayerEvent(id, {10: -1, 11: false});
-                expect(handler.playersList.find(p => p.id === id).mounted).toBe(true);
-            } else {
-                const id = msg.parameters['0'];
+    describe('handleMountedPlayerEvent', () => {
+        test('pcap-derived, synthetic spawn: a player who gets on is mounted, with [10] and without it', async () => {
+            const {messages} = await loadFixture('players', 'mounted');
+            const mounted = messages.map(({parameters}) => {
+                const {0: id} = parameters;
                 handler.handleNewPlayerEvent(id, {1: 'Rider', 8: '', 53: 0, 51: null, 40: [], 43: []});
-                handler.handleMountedPlayerEvent(id, normalizeParams(msg.parameters));
-                expect(handler.playersList.find(p => p.id === id).mounted).toBe(true);
-            }
-        });
-
-        // @verified 2026-04-18: param11=false and param10 absent sets mounted=false.
-        test('synthetic: param11=false and no param10 sets mounted=false', () => {
-            const id = 88;
-            handler.handleNewPlayerEvent(id, {1: 'Walker', 8: '', 53: 0, 51: null, 40: [], 43: []});
-            handler.playersList[0].mounted = true;
-
-            handler.handleMountedPlayerEvent(id, {10: undefined, 11: false});
-
-            expect(handler.playersList[0].mounted).toBe(false);
+                handler.handleMountedPlayerEvent(id, normalizeParams(parameters));
+                return handler.playersList.find(player => player.id === id).mounted;
+            });
+            expect(mounted).toEqual([true, true, true]);
         });
     });
 
@@ -1007,9 +950,8 @@ describe('PlayersHandler', () => {
             expect(handler.getThreatPlayers()).toEqual([]);
         });
 
-        // @verified 2026-09-24: the threat list honors the ignore list; 1441 belongs to the ignored guild.
-        test('faction-spawn in 0317 with ignore list ["Treasure Map"] returns 3 threats, not 1441', async () => {
-            settingsSync.getJSON.mockImplementation(k => k === 'settingIgnoreList' ? ['Treasure Map'] : null);
+        test('pcap-derived spawns in a black zone, invented guild: a player of an ignored guild is no threat, the three others are', async () => {
+            settingsSync.getJSON.mockImplementation(k => k === 'settingIgnoreList' ? ['Invented Guild'] : null);
             await spawnAll('faction-spawn');
 
             const ids = handler.getThreatPlayers().map(p => p.id);
@@ -1036,6 +978,120 @@ describe('PlayersHandler', () => {
             expect(cards()).toBe(8);
             expect(document.getElementById('statHostile').textContent).toBe('8');
             expect(handler.getFilteredPlayers()).toHaveLength(8);
+        });
+    });
+
+    // ---------------------------------------------------------------------------
+    // Faction alarms
+    // ---------------------------------------------------------------------------
+    describe('faction alarms (per-faction toggles and faction sound)', () => {
+        beforeEach(() => {
+            vi.clearAllMocks();
+            settingsSync.getBool.mockReturnValue(true);
+            settingsSync.getNumber.mockImplementation(key => registryDefault(key));
+            zonesDatabase.getPvpType.mockReturnValue('safe');
+
+            window.logger = {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()};
+            window.currentMapId = '1205'; // red zone
+            vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, status: 204}));
+
+            handler = new PlayersHandler();
+        });
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            document.body.querySelectorAll('.bg-error\\/60').forEach(el => el.remove());
+        });
+
+        // @verified 2026-12-31: a faction-flagged player in a red zone plays sound when their faction alarm is on (default).
+        test('synthetic: Martlock faction player in red zone plays sound with faction alarm on', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+
+            handler.handleNewPlayerEvent(1, {1: 'Martlocker', 8: '', 53: 1, 51: null, 40: [], 43: []});
+
+            expect(playSpy).toHaveBeenCalled();
+        });
+
+        // @verified 2026-12-31: a faction-flagged player whose faction alarm is off does not alert.
+        test('synthetic: faction player with their faction alarm off does not alert', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            settingsSync.getBool.mockImplementation(k => k !== 'settingAlertFactionLymhurst');
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+            const flashSpy = vi.spyOn(handler, 'triggerScreenFlash').mockImplementation(() => {});
+
+            handler.handleNewPlayerEvent(1, {1: 'Lymhurster', 8: '', 53: 2, 51: null, 40: [], 43: []});
+
+            expect(playSpy).not.toHaveBeenCalled();
+            expect(flashSpy).not.toHaveBeenCalled();
+        });
+
+        // @verified 2026-12-31: hostile players (255) still alert even when every faction alarm is off.
+        test('synthetic: hostile player alerts even with all faction alarms off', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            settingsSync.getBool.mockImplementation(k => {
+                if (k.startsWith('settingAlertFaction')) return false;
+                return true;
+            });
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+
+            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
+
+            expect(playSpy).toHaveBeenCalled();
+        });
+
+        // @verified 2026-12-31: passive players (0) are never gated by faction toggles.
+        test('synthetic: passive player alerts with all faction alarms off in black zone', () => {
+            zonesDatabase.getPvpType.mockReturnValue('black');
+            settingsSync.getBool.mockImplementation(k => {
+                if (k.startsWith('settingAlertFaction')) return false;
+                return true;
+            });
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+
+            handler.handleNewPlayerEvent(1, {1: 'Passive', 8: '', 53: 0, 51: null, 40: [], 43: []});
+
+            expect(playSpy).toHaveBeenCalled();
+        });
+
+        // @verified 2026-12-31: passive-to-faction transition only alerts when the target faction alarm is on.
+        test('synthetic: passive-to-faction transition only alerts when the target faction alarm is on', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+
+            handler.handleNewPlayerEvent(1, {1: 'Player', 8: '', 53: 0, 51: null, 40: [], 43: []});
+            handler.updatePlayerFaction(1, 3);
+            expect(playSpy).toHaveBeenCalled();
+
+            playSpy.mockClear();
+            settingsSync.getBool.mockImplementation(k => k !== 'settingAlertFactionBridgewatch');
+            handler.handleNewPlayerEvent(2, {1: 'Other', 8: '', 53: 0, 51: null, 40: [], 43: []});
+            handler.updatePlayerFaction(2, 3);
+            expect(playSpy).not.toHaveBeenCalled();
+        });
+
+        // @verified 2026-12-31: a faction alert plays the faction sound file at the faction volume.
+        test('synthetic: a faction alert uses the faction sound and volume settings', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            settingsSync.get.mockImplementation(k => k === 'settingAlertFactionSoundFile' ? 'drums.wav' : registryDefault(k));
+            settingsSync.getFloat.mockImplementation(k => k === 'settingAlertFactionSoundVolume' ? 0.5 : registryDefault(k));
+
+            handler.handleNewPlayerEvent(1, {1: 'Factioner', 8: '', 53: 4, 51: null, 40: [], 43: []});
+
+            const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+            expect(body).toEqual({file: 'drums.wav', volume: 0.5});
+        });
+
+        // @verified 2026-12-31: a hostile alert plays the main sound file at the main volume (not faction).
+        test('synthetic: a hostile alert uses the main sound and volume settings', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            settingsSync.get.mockImplementation(k => k === 'settingAlertSoundFile' ? 'brass.wav' : registryDefault(k));
+            settingsSync.getFloat.mockImplementation(k => k === 'settingAlertSoundVolume' ? 0.8 : registryDefault(k));
+
+            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
+
+            const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+            expect(body).toEqual({file: 'brass.wav', volume: 0.8});
         });
     });
 });

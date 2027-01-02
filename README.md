@@ -12,7 +12,7 @@
   <a href="https://github.com/Nouuu/Albion-Online-OpenRadar/releases">
     <img src="https://img.shields.io/github/v/release/Nouuu/Albion-Online-OpenRadar?style=flat-square&label=Download&color=7c3aed" alt="Download">
   </a>
-  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-blue?style=flat-square" alt="Platform">
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square" alt="Platform">
   <img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go">
   <a href="https://github.com/Nouuu/Albion-Online-OpenRadar/stargazers">
     <img src="https://img.shields.io/github/stars/Nouuu/Albion-Online-OpenRadar?style=flat-square&color=yellow" alt="Stars">
@@ -45,7 +45,7 @@ New here? The [user guide](docs/USER_GUIDE.md) explains every page, and what eac
   <tr>
     <td align="center"><strong>Resources, mobs and bosses</strong><br>on the map of the zone</td>
     <td align="center"><strong>Treasures of the zone</strong><br>distance, direction, time left</td>
-    <td align="center"><strong>Mists</strong><br>wisps, cages, closing countdown</td>
+    <td align="center"><strong>Mists</strong><br>map, tier, wisps, cages, closing countdown</td>
   </tr>
   <tr>
     <td><img src="docs/images/entrances.png" alt="Dungeon and boss lair entrances"></td>
@@ -54,7 +54,7 @@ New here? The [user guide](docs/USER_GUIDE.md) explains every page, and what eac
   </tr>
   <tr>
     <td align="center"><strong>Dungeons and boss lairs</strong><br>by type and enchantment</td>
-    <td align="center"><strong>Fishing</strong><br>kind of spot, catches left, rare fish odds</td>
+    <td align="center"><strong>Fishing</strong><br>kind of spot, catches left</td>
     <td align="center"><strong>Mists entrances</strong><br>solo or duo, time before they close</td>
   </tr>
 </table>
@@ -63,7 +63,7 @@ New here? The [user guide](docs/USER_GUIDE.md) explains every page, and what eac
 
 <p align="center"><sub>Real game sessions replayed in the radar, with invented player names.</sub></p>
 
-**1,197 zone maps made for OpenRadar**, most of them 3000 px wide. As far as I know, you will not find them this sharp anywhere else.
+**1,212 zone maps made for OpenRadar**, most of them 3000 px wide. As far as I know, you will not find them this sharp anywhere else.
 
 ![Five zone maps: forest, Road of Avalon, steppe, swamp and mountain](docs/images/maps.webp)
 
@@ -78,7 +78,7 @@ New here? The [user guide](docs/USER_GUIDE.md) explains every page, and what eac
    [Releases](https://github.com/Nouuu/Albion-Online-OpenRadar/releases/latest).
 3. Run it. The terminal window shows a localhost URL and, when available, a `http://<your-lan-ip>:5001 (LAN)` one.
 4. Open **http://localhost:5001**, or the LAN URL from a phone on the same network.
-5. Launch Albion.
+5. Launch Albion. Already in game? Open the map of your zone there, so that the radar knows where you are.
 
 Building from source: see [docs/WINDOWS.md](docs/WINDOWS.md) (required materials + steps).
 
@@ -103,7 +103,7 @@ See the step-by-step [Android setup tutorial](docs/ANDROID_RELAY.md).
 3. Set the destination to the PC's LAN IP and TCP port `5057`, then start capture before launching Albion.
 4. Open the OpenRadar dashboard at `http://localhost:5001` on the PC, or its LAN URL on another device.
 
-OpenRadar reads only Albion UDP traffic on port `5056` from the PCAPdroid stream. The receiver listens on all PC network interfaces by default; restrict TCP port `5057` to your trusted LAN in the host firewall. Use `-mobile-pcap ""` to disable it, or `-mobile-pcap ":<port>"` to choose another listening port. This feed does not decrypt encrypted game traffic and detection remains subject to OpenRadar's protocol limitations.
+OpenRadar reads only Albion UDP traffic on port `5056` from the PCAPdroid stream. The receiver validates PCAP headers (snap length capped at 65536 bytes) and listens on all PC network interfaces by default; restrict TCP port `5057` to your trusted LAN in the host firewall. Use `-mobile-pcap ""` to disable it, or `-mobile-pcap ":<port>"` to choose another listening port. On Android, the capture VPN is restricted to Albion Online only. This feed does not decrypt encrypted game traffic and detection remains subject to OpenRadar's protocol limitations.
 
 ### Linux
 
@@ -140,6 +140,33 @@ sudo ln -s /usr/lib/libpcap.so /usr/lib/libpcap.so.0.8
 
 </details>
 
+### macOS
+
+Building from source: see [docs/DARWIN.md](docs/DARWIN.md) (required materials + steps).
+
+```bash
+# 1. libpcap via Homebrew
+brew install libpcap
+
+# 2. Build (macOS host required — Apple EULA blocks cross-building macOS)
+git clone https://github.com/Nouuu/Albion-Online-OpenRadar.git
+cd Albion-Online-OpenRadar
+make build-darwin
+
+# 3. Run (packet capture needs root on macOS)
+sudo ./dist/OpenRadar-darwin-amd64   # Intel Mac
+# or
+sudo ./dist/OpenRadar-darwin-arm64  # Apple Silicon
+```
+
+### iPhone / iPad
+
+OpenRadar runs natively on iOS via a local VPN that captures game traffic on the device itself — no PC needed. See
+[docs/IOS.md](docs/IOS.md) for the build guide (macOS host + Xcode + Apple Developer account required) and usage notes.
+
+Alternatively, an iPhone or iPad can connect to a Mac/PC already running OpenRadar over the local network — see the
+[Android relay setup](docs/ANDROID_RELAY.md) (the same PCAP-over-TCP feed works from any device on the LAN).
+
 ### CLI options
 
 ```bash
@@ -170,6 +197,14 @@ them on the map. The radar still knows who is around: the **Detected players** l
 alliance, gear and item power, and the alerts work from it. The details are in
 [PLAYER_POSITIONS_MITM.md](docs/technical/PLAYER_POSITIONS_MITM.md).
 
+### The radar shows no map, or the wrong one
+
+Open the map of your zone in the game. The radar learns where you are when you enter a zone, so it is lost when you start it in the middle of one. The map gives it the name, the tier and the PvP type of the zone, and the alerts follow.
+
+![The same spot before and after the map of the zone was opened in the game](docs/images/zone_unknown.webp)
+
+If it shows the map of another zone, press `r` in the terminal window to restart it first. The [user guide](docs/USER_GUIDE.md#zone-unknown-or-wrong-map) has the details, and what to do inside a Mist.
+
 ### Nothing is detected at all
 
 Check these in order:
@@ -194,8 +229,7 @@ Network interfaces, backend logs and pcap recording can only be changed from the
 
 ### Is there a macOS build?
 
-No official build. One user tried to set it up on macOS and the capture saw no traffic. See
-[#151](https://github.com/Nouuu/Albion-Online-OpenRadar/issues/151).
+Yes. See [docs/DARWIN.md](docs/DARWIN.md) for build and usage instructions (macOS host required, Homebrew libpcap, run with `sudo` for packet capture).
 
 ### Is there a Discord?
 
@@ -216,11 +250,11 @@ call and your risk.
 |---------------|------------------------------------------------------------------------------------------------|
 | **Resources** | Wood, Rock, Fiber, Hide, Ore. T1-T8, enchanted `.1 .2 .3 .4`, static and living                |
 | **Mobs**      | 5,479 catalogued, colour-coded from green (normal) to red (boss). Mists bosses and world bosses (crystal creatures, Keeper, Morgana, Undead) show their portrait |
-| **Players**   | Faction flag, guild, alliance, equipment, item power, zone-aware threat alerts                  |
+| **Players**   | Faction flag, guild, alliance, equipment, item power, health. Threat alerts that follow the zone and the enemy factions you pick |
 | **Zones**     | 1,423 zones. Safe, Yellow, Red or Black decides which players raise an alert                    |
-| **Mists**     | Wisps, wisp cages, Solo and Duo entrances by rarity, Knightfall Abbey. Time left before an entrance or the current Mist closes |
+| **Mists**     | Wisps, wisp cages, Solo and Duo entrances by rarity, Knightfall Abbey. Map, camps and tier of the current Mist. Time left before an entrance or the current Mist closes |
 | **Dungeons**  | Solo and Group, one filter per enchantment. Corrupted, Hellgate, solo and group boss lairs |
-| **Fishing**   | Single fish, shoals, chests and sharks, one checkbox each. Catches left, best rare fish of the zone and its odds |
+| **Fishing**   | Single fish, shoals, chests and sharks, one checkbox each. Catches left. While you fish: what can bite with its odds, an alert at the bite, then what is on the hook |
 | **Chests**    | Colour-coded by rarity. A chest whose rarity is not revealed yet shows a "?" icon, an empty chest is not drawn |
 | **Treasures** | Hidden Treasures, rich deposits, and everything the zone announces: chests, smuggler crates, dragon portals, Fire Dragon, power cores, turbulent Mists. Far ones sit on the edge of the radar with an arrow, a distance and the time left before they open |
 
@@ -231,14 +265,22 @@ Who raises an alert depends on where you are:
 | Zone type      | Alerts on                                     |
 |----------------|-----------------------------------------------|
 | Safe           | nothing                                       |
-| Yellow, Red    | hostile-flagged players only (faction warfare flags do not alert) |
+| Yellow, Red    | hostile-flagged players, and the enemy factions you tick on the Players page |
 | Black          | every player                                  |
+| Unknown        | hostile-flagged players only                  |
+
+Faction-flagged players (factions 1–6) raise their own alert outside black zones when
+**Settings -> Players -> "Faction alarms"** has their toggle on. Each faction gets its own
+toggle, plus a shared faction alert sound picker and volume slider — matches `faction-alert.png`.
 
 Three places follow their own rule:
 
 - **Roads of Avalon** always count as Black.
 - **A random dungeon** takes the type of the zone you entered it from.
-- **A Mist** does too, except that it counts as Black from a red zone, or when you pick the lethal mode.
+- **A Mist** does too, except that it counts as Black from a red zone. From Brecilien, the mode you pick decides.
+
+The type is unknown when you start the radar in the middle of a zone. Open the map of that zone in the game to tell it where you are:
+see [Zone unknown or wrong map](docs/USER_GUIDE.md#zone-unknown-or-wrong-map) in the user guide.
 
 An alert flashes the screen and plays a sound, each with its
 own toggle on the Players page. While a threat is around, the radar border pulses red. Players on your ignore list
@@ -259,7 +301,7 @@ never flash, sound or pulse the border. Alerts need player detection on.
 | Fit to screen              | toggle, fills the window up to 1200px           |
 | Icon size                  | 50% to 200%                                     |
 | Map background             | toggle, zone map under the radar                |
-| Zone info box              | toggle, zone name, tier and PvP marker          |
+| Zone info box              | toggle, zone name, tier and PvP marker. Off, it still warns when the zone or its PvP type is unknown |
 | Stats box                  | toggle, resource, mob and player counts         |
 | Players beside radar       | toggle, player list right of the radar if room  |
 | Keep screen awake          | toggle on touch screens, keeps the screen on    |
@@ -335,8 +377,9 @@ When detection breaks after a game update, the fix comes as a new release.
 - **Player positions**: Albion encrypts them. The radar lists players but cannot put them on the map without a proxy between
   the game and its servers, and I will not go there. See
   [PLAYER_POSITIONS_MITM.md](docs/technical/PLAYER_POSITIONS_MITM.md).
-- **No alert if you start the radar inside a random dungeon or a Mist**: it does not know which zone you came from. Alerts work again from the next zone.
-- **No map background in the Mists and in random dungeons**: their layout changes every time. An island has none either if you were already on it when you started the radar. Turn off Map background in the radar settings panel on the Radar page.
+- **Fewer alerts if you start the radar inside a Mist, a Knightfall Abbey or a random dungeon**: it does not know which zone you came from, so only hostile players raise an alert. In a Mist, the first wisp tells the PvP type, or the first Heretic, Morgana or Undead mob of tier 5 or 8. In the other two, it stays unknown until you leave.
+- **The camps of a Mist show up as you come close**: each Mist draws its own camps, ponds and special exits, and the radar only knows the ones around you. Until then it shows plain woods there.
+- **No map background in random dungeons**: their layout changes every time. An island has none either if you were already on it when you started the radar. Turn off Map background in the radar settings panel on the Radar page.
 - **Resource counts can lag**: the server sometimes skips or delays the update after a harvest, and the radar only shows
   what it receives.
 
@@ -362,6 +405,9 @@ Open bugs and feature requests live in [Issues](https://github.com/Nouuu/Albion-
 | Android SDK | platform `android-35`, build-tools `35.0.0`, platform-tools | **Android APK only**, via `sdkmanager`. |
 | Android NDK | 26.3.11579264 | **Android APK only:** gomobile links the Go `.so`; ndk-build compiles the zdtun tunnel. |
 | gomobile + gobind | latest | **Android APK only:** `make install-mobile-tools` (once). |
+| libpcap (Homebrew) | latest | **macOS native build only:** `brew install libpcap`. macOS host required (Apple EULA blocks cross-building macOS). |
+| Xcode | 15+ | **iOS app only:** macOS host, iOS SDK, NetworkExtension entitlement, physical iOS device (iOS 15+). |
+| Apple Developer account | paid | **iOS app only:** needed for the `com.apple.developer.networking.networkextension` entitlement and device provisioning. |
 
 Internet access is needed on the first build for Go modules, npm packages,
 Docker images and Android/Gradle dependencies. Toolchains may be kept anywhere
@@ -383,6 +429,8 @@ make test             # Go tests + Vitest
 make build-linux      # -> dist/OpenRadar-linux-amd64   (native on Linux, Docker elsewhere)
 make build-windows    # -> dist/OpenRadar-windows-amd64.exe (Docker on Linux/macOS)
 make build-apk        # -> dist/OpenRadar-android-<version>-<abi>.apk (one per ABI; RELEASE=1 for release)
+make build-darwin     # -> dist/OpenRadar-darwin-amd64 + dist/OpenRadar-darwin-arm64 (macOS host only)
+make mobile-ios-framework  # -> ios/Frameworks/mobilecore.framework (macOS host only)
 make all-in-one       # both desktop binaries + platform READMEs + checksums-sha256.txt
 
 # Optional: control the Android PCAP-over-TCP receiver (port 5057) at build time
@@ -393,13 +441,15 @@ make build-windows RELAY=on
 make build-apk RELAY=on
 make all-in-one RELAY=off
 
-cd dist && sha256sum OpenRadar-linux-amd64 OpenRadar-windows-amd64.exe OpenRadar-android-*.apk
+cd dist && sha256sum OpenRadar-linux-amd64 OpenRadar-windows-amd64.exe OpenRadar-android-*.apk OpenRadar-darwin-amd64 OpenRadar-darwin-arm64
 ```
 
 Per-platform required-materials tables, exact steps and troubleshooting:
 [docs/WINDOWS.md](docs/WINDOWS.md) ·
 [docs/LINUX.md](docs/LINUX.md) ·
+[docs/DARWIN.md](docs/DARWIN.md) (macOS) ·
 [docs/ANDROID_SINGLE_APK.md](docs/ANDROID_SINGLE_APK.md) ·
+[docs/IOS.md](docs/IOS.md) (iPhone/iPad) ·
 [docs/ANDROID_RELAY.md](docs/ANDROID_RELAY.md) (PC + PCAPdroid mode).
 
 ```

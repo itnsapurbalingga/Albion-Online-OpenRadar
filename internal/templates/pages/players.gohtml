@@ -44,6 +44,15 @@
     </section>
 
     <section data-section="settingUiPlayersAlertsOpen" data-icon="bell">
+        <h3>Enemy factions, for yellow and red zones</h3>
+        <div class="setting-grid">
+            <div data-row="settingAlertFactionMartlock"></div>
+            <div data-row="settingAlertFactionLymhurst"></div>
+            <div data-row="settingAlertFactionBridgewatch"></div>
+            <div data-row="settingAlertFactionFortSterling"></div>
+            <div data-row="settingAlertFactionThetford"></div>
+            <div data-row="settingAlertFactionCaerleon"></div>
+        </div>
         <h3>Screen</h3>
         <div class="setting-grid-long">
             <div data-row="settingAlertFlash"></div>
@@ -53,22 +62,18 @@
         <div class="setting-grid-long">
             <div data-row="settingAlertSound"></div>
             <div data-row="settingAlertSoundFile">
-                <button id="previewSound" type="button" class="btn btn-ghost btn-xs btn-square" aria-label="Play the selected alert sound" title="Play the selected alert sound"><i data-lucide="play"></i></button>
+                <button data-preview-sound="threat" type="button" class="btn btn-ghost btn-xs btn-square" aria-label="Play the selected alert sound" title="Play the selected alert sound"><i data-lucide="play"></i></button>
             </div>
             <div data-row="settingAlertSoundVolume"></div>
             <div data-row="settingAlertSoundCooldown"></div>
         </div>
+        <h3>Faction alarms</h3>
+        <div class="setting-grid-long">
+            <div data-row="settingAlertFactionSoundFile">
+                <button data-preview-sound="faction" type="button" class="btn btn-ghost btn-xs btn-square" aria-label="Play the selected faction alarm sound" title="Play the selected faction alarm sound"><i data-lucide="play"></i></button>
+            </div>
+            <div data-row="settingAlertFactionSoundVolume"></div>
+        </div>
     </section>
 </div>
-{{end}}
-
-{{define "scripts/players"}}
-<script>
-    Promise.all([import('/scripts/utils/SettingControls.js'), import('/scripts/utils/AlertSound.js')])
-        .then(([{registerBoundPage}, {default: alertSound}]) => registerBoundPage('players', {
-            init({root, signal}) {
-                root.querySelector('#previewSound').addEventListener('click', () => alertSound.preview(), {signal});
-            },
-        }));
-</script>
 {{end}}

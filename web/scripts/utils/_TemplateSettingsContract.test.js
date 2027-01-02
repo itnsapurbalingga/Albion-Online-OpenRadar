@@ -37,9 +37,18 @@ const LABELS = {
     settingAlertFlash: 'Screen flash',
     settingAlertBorder: 'Red border on threat',
     settingAlertSound: 'Sound alert',
+    settingAlertFactionMartlock: 'Martlock',
+    settingAlertFactionLymhurst: 'Lymhurst',
+    settingAlertFactionBridgewatch: 'Bridgewatch',
+    settingAlertFactionFortSterling: 'Fort Sterling',
+    settingAlertFactionThetford: 'Thetford',
+    settingAlertFactionCaerleon: 'Caerleon',
+    settingAlertFactionSoundFile: 'Faction sound',
+    settingResourcesFishingBiteSound: 'Sound alert',
+    settingResourcesFishingBiteSoundFile: 'Sound',
+    settingResourcesFishingBiteSoundVolume: 'Volume',
     settingEnemiesShowHealthBars: 'Health bars',
     settingResourcesShowHealthBars: 'Health bars',
-    settingResourcesFishing: 'Fishing pools',
     settingUiResourcesTab: 'Resource family',
     settingEnemiesChampion: 'Champion',
     settingEnemiesWorldBossCrystal: 'Crystal creatures',
@@ -73,7 +82,8 @@ const LABELS = {
     settingResourcesFishingShoal: 'Shoals',
     settingResourcesFishingChest: 'Fishing chests',
     settingResourcesFishingShark: 'Sharks',
-    settingResourcesFishingRareChance: 'Rare fish chance',
+    settingResourcesFishingOdds: 'Fish odds',
+    settingResourcesFishingBiteWaves: 'Bite waves',
     settingLogToServer: 'Save browser logs',
     settingDebugBackendLogs: 'Save backend logs',
     settingDebugWsCoalescing: 'Merge updates per frame',
@@ -85,7 +95,7 @@ const LABELS = {
 const TOOLTIPS = {
     settingRadarSize: 'Width and height of the radar, smaller when the window has no room for it. Does nothing while Fit to screen is on.',
     settingRadarFitToScreen: 'Makes the radar as large as the window allows, up to 1200 px, and leaves room for the player list when it sits beside. Max size is then ignored.',
-    settingRadarHudZoneInfo: 'Zone name, tier and PvP marker in the top left corner. In the Mists, it also shows the time left.',
+    settingRadarHudZoneInfo: 'Zone name, tier and PvP marker, and the time left in the Mists. When off, the box still shows up while the zone or its PvP type is unknown.',
     settingRadarHudStats: 'Resource and mob counts in the top right corner, and player count while detection is on.',
     settingRadarPlayersBeside: 'Shows the player list to the right of the radar when the window is wide enough.',
     settingRadarKeepAwake: 'Stops the screen from sleeping while the radar page is open. Uses more battery on phones.',
@@ -95,13 +105,20 @@ const TOOLTIPS = {
     settingPlayersDetect: 'Lists the players around you. When it is off, you get no list, no count and no alerts.',
     settingPlayersShowTotalIp: 'Average item power of the gear the player wears.',
     settingPlayersHostile: 'Players flagged hostile, which means everyone in black zones. You still get alerts for them when this is off.',
-    settingAlertFlash: 'Flashes when a threat shows up: a hostile player in yellow and red zones, anyone in black zones. Ignored names never count.',
+    settingAlertFlash: 'Flashes when a threat shows up: a hostile player or an enemy faction in yellow and red zones, anyone in black zones. Ignored names never count.',
     settingAlertSound: 'Played on the radar PC, for the same threats as the screen flash.',
+    settingResourcesFishingBiteSound: 'Played on the radar PC when a fish bites.',
     settingAlertBorder: 'A red border pulses around the radar for as long as a threat is in range. Same threats as the screen flash.',
     settingAlertSoundCooldown: 'Shortest time between two sounds. At zero, every alert plays one.',
+    settingAlertFactionMartlock: 'Alarm for players wearing the Martlock faction flag in faction warfare zones.',
+    settingAlertFactionLymhurst: 'Alarm for players wearing the Lymhurst faction flag in faction warfare zones.',
+    settingAlertFactionBridgewatch: 'Alarm for players wearing the Bridgewatch faction flag in faction warfare zones.',
+    settingAlertFactionFortSterling: 'Alarm for players wearing the Fort Sterling faction flag in faction warfare zones.',
+    settingAlertFactionThetford: 'Alarm for players wearing the Thetford faction flag in faction warfare zones.',
+    settingAlertFactionCaerleon: 'Alarm for players wearing the Caerleon faction flag in faction warfare zones.',
+    settingAlertFactionSoundFile: 'Sound played for faction alarms instead of the main alert sound.',
     settingEnemiesChampion: 'Also covers the solo mobs of random dungeons.',
     settingEnemiesMinHealthFilter: 'Goes by max HP, for unidentified mobs too. Drones, named bosses and living resources always stay.',
-    settingEnemiesAvalonianDrones: 'Not confirmed in game yet.',
     settingMistsWisps: 'Catch one and it opens an entrance to the Mists.',
     settingMistsWispCages: 'Each type has its own picture: Morgana, Undead or Heretic.',
     settingDungeonsLairSolo: 'Boss lair opened with a Lair Map, in a monster camp.',
@@ -110,7 +127,8 @@ const TOOLTIPS = {
     settingChestsDragons: 'Dragon portals and the open world Fire Dragon.',
     settingChestsCrates: 'Piles the game announces in the zone.',
     settingChestsPowerCores: 'Hideout and wisp power cores.',
-    settingResourcesFishingRareChance: 'Best rare fish for the tier of the zone, and the odds of catching it. This comes from game data: the game never says which pool has one.',
+    settingResourcesFishingOdds: 'At the bottom of the radar while you fish: what can bite, then what is on the hook.',
+    settingResourcesFishingBiteWaves: 'Water rises around the radar when a fish bites. You have 3 seconds to pull.',
     settingEnemiesWorldBossCrystal: 'Crystal Spider, Crystal Cobra and Crystal Beetle.',
     settingEnemiesWorldBossKeeper: 'Earthmother, Seer and the event Keeper bosses.',
     settingEnemiesWorldBossMorgana: 'Demon Prince and Knight.',
@@ -126,13 +144,14 @@ const TOOLTIPS = {
 };
 
 const NO_TOOLTIP = ['settingPlayersShowEquipment', 'settingPlayersShowSpells', 'settingPlayersShowGuild', 'settingPlayersShowMounted',
+    'settingPlayersShowHealthBars',
     'settingEnemiesNormal', 'settingEnemiesMiniBoss',
-    'settingEnemiesBoss', 'settingEnemiesMistsFairyDragon', 'settingEnemiesMistsVeilWeaver',
-    'settingEnemiesMistsGriffin', 'settingResourcesFishing', 'settingResourcesFishingSingle', 'settingResourcesFishingShoal',
+    'settingEnemiesBoss', 'settingEnemiesAvalonianDrones', 'settingEnemiesMistsFairyDragon', 'settingEnemiesMistsVeilWeaver',
+    'settingEnemiesMistsGriffin', 'settingResourcesFishingSingle', 'settingResourcesFishingShoal',
     'settingResourcesFishingChest', 'settingResourcesFishingShark', 'settingChestsGreen', 'settingChestsBlue', 'settingChestsPurple',
     'settingChestsYellow', 'settingMistsSolo', 'settingMistsDuo',
     'settingMistsKnightfallAbbey', 'settingDungeonsSolo', 'settingDungeonsGroup', 'settingLogToConsole', 'settingDebugPlayersIds',
-    ...SETTINGS.filter(entry => entry.key.startsWith('settingLogCategory')).map(entry => entry.key)];
+    ...SETTINGS.filter(entry => /^settingLogCategory/.test(entry.key) || entry.key === 'settingAlertFactionSoundVolume').map(entry => entry.key)];
 
 function loadPages() {
     const pages = pageNames().map(name => ({name, root: mountPage(name)}));
@@ -339,6 +358,20 @@ describe('reduced motion', () => {
         const animated = [...css.matchAll(/^([^\s@}][^{}]*)\{\s*animation: [^}]*}/gm)].map(([, selector]) => selector.trim());
         expect(animated.length).toBeGreaterThan(2);
         expect(silenced.split(/,(?![^(]*\))/).map(selector => selector.trim()).sort()).toEqual(animated.sort());
+    });
+});
+
+describe('checkbox animation', () => {
+    test('@verified 2026-12-27: only the boxes one can see are animated, not the wide one that folds a section', () => {
+        const css = readFileSync(join(ROOT, 'web/styles/app.css'), 'utf8');
+        const [, selector] = css.match(/^([^\s{}][^{}]*)\{ animation: checkmark/m);
+        const root = mountPage('players');
+        root.querySelectorAll('input[type="checkbox"]').forEach(box => box.setAttribute('checked', ''));
+
+        const animated = [...root.querySelectorAll(selector.trim())];
+
+        expect(animated.length).toBeGreaterThan(5);
+        expect(animated.filter(box => box.matches('.collapse > input'))).toEqual([]);
     });
 });
 

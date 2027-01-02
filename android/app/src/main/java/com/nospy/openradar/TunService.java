@@ -134,10 +134,15 @@ public class TunService extends VpnService implements TunNative.PacketSink {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false);
             }
-            // Belt and suspenders on top of protectSocket(): our own sockets
-            // (native tunnel outbound + WebView loopback) bypass the tunnel
-            // per-UID, so forwarding can never loop back into the TUN.
-            builder.addDisallowedApplication(getPackageName());
+            // Restrict the VPN to Albion Online only, so traffic from other
+            // apps is never captured into the PCAP stream. Fall back to
+            // excluding our own package if Albion is not installed.
+            try {
+                builder.addAllowedApplication("com.albiononline");
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                Log.w(TAG, "Albion package not found, capturing all apps except self");
+                builder.addDisallowedApplication(getPackageName());
+            }
 
             // Tell the system which physical network(s) the tunnel rides on,
             // so the connection is treated (and reported) as Wi-Fi/cellular

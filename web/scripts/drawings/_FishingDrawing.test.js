@@ -37,22 +37,20 @@ describe('FishingDrawing render-time filter', () => {
         ctx = {};
     });
 
-    // @verified 2026-04-24: settingResourcesFishing=false hides every pool at render time.
-    test('settingResourcesFishing=false draws nothing', () => {
-        settingsSync.getBool.mockImplementation(() => false);
-        drawing.draw(ctx, [makePool({id: 1}), makePool({id: 2})]);
+    test('synthetic: no kind checked draws no fishing pool', () => {
+        const kindSettings = ['Single', 'Shoal', 'Chest', 'Shark'].map(name => `settingResourcesFishing${name}`);
+        settingsSync.getBool.mockImplementation(key => !kindSettings.includes(key));
+        drawing.draw(ctx, ['Fish', 'Swarm', 'Chest', 'Shark'].map((kind, id) => ({...makePool({id}), kind})));
         expect(drawing.DrawCustomImage).not.toHaveBeenCalled();
     });
 
-    // @verified 2026-04-24: settingResourcesFishing=true renders pool icons.
-    test('settingResourcesFishing=true draws pool icons', () => {
-        settingsSync.getBool.mockImplementation(key => key !== 'settingRadarResourceCount');
+    test('synthetic: a profile with the former pool switch off sees the pools of its checked kinds', () => {
+        settingsSync.getBool.mockImplementation(key => key !== 'settingResourcesFishing' && key !== 'settingRadarResourceCount');
         drawing.draw(ctx, [makePool({id: 1})]);
         expect(drawing.DrawCustomImage).toHaveBeenCalledWith(ctx, 10, 20, 'fish', 'Resources', 22);
     });
 
-    // @verified 2026-04-24: every pool in range is drawn when settingResourcesFishing is on.
-    test('settingResourcesFishing=true draws one picture per pool', () => {
+    test('synthetic: one picture per pool of a checked kind', () => {
         settingsSync.getBool.mockImplementation(key => key !== 'settingRadarResourceCount');
         drawing.draw(ctx, [makePool({id: 1}), makePool({id: 2}), makePool({id: 3})]);
         expect(drawing.DrawCustomImage).toHaveBeenCalledTimes(3);
@@ -60,7 +58,6 @@ describe('FishingDrawing render-time filter', () => {
 });
 
 describe('what a fishing spot shows', () => {
-    const RARE = '#D8A0FF';
     const ZONES_T1_TO_T8 = ['1000', '1006', '1201', '1207', '1007', '1203', '1210', '1353'];
     let pictures;
     let badges;
@@ -85,58 +82,60 @@ describe('what a fishing spot shows', () => {
         const badge = vi.spyOn(drawing, 'drawResourceCountBadge').mockImplementation(() => {});
         drawing.draw({}, handler.fishes);
         pictures = picture.mock.calls.map(([, , , name]) => name);
-        badges = badge.mock.calls.map(([, , , text, position, color]) => [text, position, color]);
+        badges = badge.mock.calls.map(([, , , text]) => text);
     }
 
     const spot = (kind, id = 1) => ({0: id, 1: [0, 0], 2: 1, 3: 0, 4: `FishingNode${kind}`});
     const captured = async id => normalizeParams((await loadFixture('fishing', 'kinds')).messages.find(m => m.parameters['0'] === id).parameters);
 
     test.each([
-        ['a single fish', 46, ['fish_7'], [['T7 1.5%', 'top-right', RARE]]],
-        ['a shoal, tile drawn twice', 48, ['fish_7', 'fish_7'], [['T7 1.5%', 'top-right', RARE]]],
-        ['a chest with a fish on it, without the glow of a loot chest', 396, ['fish_chest'], []],
-    ])('@verified 2026-12-26: pcap-derived: in a T7 zone, %s', async (_, id, expectedPictures, expectedBadges) => {
+        ['a single fish', 46, ['fish_7']],
+        ['a shoal, tile drawn twice', 48, ['fish_7', 'fish_7']],
+        ['a chest with a fish on it, without the glow of a loot chest', 396, ['fish_chest']],
+    ])('@verified 2026-12-27: pcap-derived: in a T7 zone, %s, and no odds on the spot', async (_, id, expectedPictures) => {
         show('2342', await captured(id));
         expect(pictures).toEqual(expectedPictures);
-        expect(badges).toEqual(expectedBadges);
+        expect(badges).toEqual([]);
     });
 
-    test('@verified 2026-12-26: a sea shoal in a T8 zone shows the sea fish and its best rare', () => {
+    test('@verified 2026-12-26: a sea shoal in a T8 zone shows the sea fish', () => {
         show('4357', spot('OceanSwarm'));
         expect(pictures).toEqual(['fish_sea_8', 'fish_sea_8']);
-        expect(badges).toEqual([['T7 2.5%', 'top-right', RARE]]);
     });
 
     test('@verified 2026-12-26: a Roads map with room for a hideout is an open T6 zone', () => {
         show('TNL-151', spot('Fish'));
         expect(pictures).toEqual(['fish_6']);
-        expect(badges).toEqual([['T5 5%', 'top-right', RARE]]);
     });
 
     test.each([
         ['a player island', 'ISLAND-PLAYER-0001a'],
         ['a guild island', 'ISLAND-GUILD-0001a'],
         ['the inside of a hideout', 'HIDEOUT-0001a'],
-    ])('@verified 2026-12-26: %s, T1 in the zone file, gives fish up to T2 and no rare one', (_, zone) => {
+    ])('@verified 2026-12-26: %s, T1 in the zone file, gives fish up to T2', (_, zone) => {
         show(zone, spot('OceanSwarm'));
         expect(pictures).toEqual(['fish_sea_2', 'fish_sea_2']);
-        expect(badges).toEqual([]);
     });
 
-    test('@verified 2026-12-26: a shark has its own tile and no rare chance', () => {
+    test('@verified 2026-12-26: a shark has its own tile', () => {
         show('2342', spot('OceanShark'));
         expect(pictures).toEqual(['fish_shark']);
-        expect(badges).toEqual([]);
     });
 
     test.each([
         ['an unknown zone', undefined],
-        ['the Mists', '@MISTS@1'],
-    ])('@verified 2026-12-26: %s shows a plain fish, without a rare chance', (_, zone) => {
+        ['a Mist of unknown tier', '@MISTS@1'],
+    ])('@verified 2026-12-26: %s shows a plain fish', (_, zone) => {
         zonesDatabase.setMistOverride('@MISTS@1', '2342');
         show(zone, spot('Fish'), spot('Swarm', 2));
         expect(pictures).toEqual(['fish', 'fish']);
-        expect(badges).toEqual([]);
+    });
+
+    test('@verified 2026-12-27: a Mist of known tier shows its fish', () => {
+        zonesDatabase.setMistOverride('@MISTS@1', '2342');
+        zonesDatabase.setMistTier('@MISTS@1', 5);
+        show('@MISTS@1', spot('Fish'));
+        expect(pictures).toEqual(['fish_5']);
     });
 
     test.each([
@@ -153,7 +152,7 @@ describe('what a fishing spot shows', () => {
     test('@verified 2026-12-26: pcap-derived: a shoal partly fished shows what is left', async () => {
         settingsSync.getBool.mockImplementation(() => true);
         show('2342', await captured(1904));
-        expect(badges).toEqual([['T7 1.5%', 'top-right', RARE], [2, undefined, undefined]]);
+        expect(badges).toEqual([2]);
     });
 
     test('@verified 2026-12-26: pcap-derived: an empty shoal is not drawn, and comes back once refilled', async () => {
@@ -162,22 +161,6 @@ describe('what a fishing spot shows', () => {
         expect(pictures).toEqual([]);
         show('2342', empty, {...empty, 2: 1, 3: 4});
         expect(pictures).toEqual(['fish_sea_7', 'fish_sea_7']);
-    });
-
-    test('@verified 2026-12-26: the badge gives the best rare fish of the zone tier and its odds', () => {
-        expect(ZONES_T1_TO_T8.map(zone => zonesDatabase.getZoneTier(zone))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-        const shown = ZONES_T1_TO_T8.map(zone => {
-            show(zone, spot('Fish'));
-            return badges[0]?.[0];
-        });
-        expect(shown).toEqual([undefined, undefined, 'T3 20%', 'T3 20%', 'T5 5%', 'T5 5%', 'T7 1.5%', 'T7 2.5%']);
-    });
-
-    test('@verified 2026-12-26: the rare chance has its own setting', () => {
-        settingsSync.getBool.mockImplementation(key => !['settingResourcesFishingRareChance', 'settingRadarResourceCount'].includes(key));
-        show('2342', spot('Fish'));
-        expect(pictures).toEqual(['fish_7']);
-        expect(badges).toEqual([]);
     });
 
     test('@verified 2026-12-26: every picture exists, for each tier and water', () => {
